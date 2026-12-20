@@ -13,5 +13,5 @@ coverage/
 *.aab
 .wrangler/
 .dev.vars
-android-twa/
-app/
+/android-twa/
+/app/
