@@ -573,17 +573,21 @@ export default function App() {
           !alreadyCheckedLegacy
         ) {
           try {
-            const [profRes, listsRes] = await Promise.allSettled([
+            const [legacyProfDoc, legacyLists] = await Promise.all([
               fetchLegacyUserProfile(requestUid),
               fetchLists(requestUid),
             ]);
             if (activeUidRef.current !== requestUid) return;
 
-            const legacyProfDoc = profRes.status === 'fulfilled' ? profRes.value : null;
-            const legacyLists = listsRes.status === 'fulfilled' ? listsRes.value : [];
-
             if (legacyProfDoc || legacyLists.length > 0) {
-              const [itemsRes, sessRes, billsRes, phRes, lqRes, estRes] = await Promise.allSettled([
+              const [
+                legacyItems,
+                legacySessions,
+                legacyBills,
+                legacyPriceHistory,
+                legacyLocalQuotes,
+                legacyEstimateVersions,
+              ] = await Promise.all([
                 fetchItems(requestUid),
                 fetchSessions(requestUid),
                 fetchBills(requestUid),
@@ -610,20 +614,19 @@ export default function App() {
                 userEmail: u.email || '',
                 profile: legacyProf,
                 lists: legacyLists,
-                items: itemsRes.status === 'fulfilled' ? itemsRes.value : [],
-                sessions: sessRes.status === 'fulfilled' ? sessRes.value : [],
-                bills: billsRes.status === 'fulfilled' ? billsRes.value : [],
-                priceHistory: phRes.status === 'fulfilled' ? phRes.value : [],
-                localQuotes: lqRes.status === 'fulfilled' ? lqRes.value : [],
-                estimateVersions: estRes.status === 'fulfilled' ? estRes.value : [],
+                items: legacyItems,
+                sessions: legacySessions,
+                bills: legacyBills,
+                priceHistory: legacyPriceHistory,
+                localQuotes: legacyLocalQuotes,
+                estimateVersions: legacyEstimateVersions,
                 purchasesBySession: {},
               });
               merged = mergeWorkspaceSnapshots(merged, legacySnap);
             }
             if (
               typeof localStorage !== 'undefined' &&
-              profRes.status === 'fulfilled' &&
-              listsRes.status === 'fulfilled'
+              activeUidRef.current === requestUid
             ) {
               localStorage.setItem(legacyFlagKey, '1');
             }

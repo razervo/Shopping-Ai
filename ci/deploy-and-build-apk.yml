@@ -105,7 +105,7 @@ jobs:
           node-version: 22
 
       - name: Install Bubblewrap CLI
-        run: npm install -g @bubblewrap/cli
+        run: npm install -g @bubblewrap/cli --legacy-peer-deps
 
       - name: Decode keystore & update twa-manifest.json
         env:
