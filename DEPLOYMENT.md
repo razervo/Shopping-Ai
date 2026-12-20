@@ -8,8 +8,11 @@ This repository is configured to run **Shopping Hisab** at **₹0 backend storag
 ---
 
 ## 1. Push to Your Existing GitHub Repo
-Use the **GitHub button** in AI Studio (or push locally to your repository's `main` branch):
-- Every push runs **Typecheck + Vite Build** automatically via `.github/workflows/deploy-and-build-apk.yml`.
+Use the **GitHub button** in AI Studio (or push locally to your repository's `main` branch).
+- Note: Because GitHub blocks web OAuth tokens from creating `.github/workflows/*` directly, the workflow template is saved at `ci/deploy-and-build-apk.yml`. After pushing, either open GitHub → **Actions → set up a workflow yourself** and paste `ci/deploy-and-build-apk.yml` into `.github/workflows/deploy-and-build-apk.yml`, or run locally:
+  ```bash
+  mkdir -p .github/workflows && mv ci/deploy-and-build-apk.yml .github/workflows/ && git add -A && git commit -m "Enable CI" && git push
+  ```
 
 ---
 
