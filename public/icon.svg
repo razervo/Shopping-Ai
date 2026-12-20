@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="112" fill="#0F5C4C" />
+  <rect x="28" y="28" width="456" height="456" rx="92" stroke="#FAF6F0" stroke-opacity="0.14" stroke-width="6" />
+  <!-- Basket Handles -->
+  <path d="M180 212L218 128" stroke="#FAF6F0" stroke-width="26" stroke-linecap="round" />
+  <path d="M332 212L294 128" stroke="#FAF6F0" stroke-width="26" stroke-linecap="round" />
+  <!-- Basket Top Rim -->
+  <rect x="104" y="204" width="304" height="44" rx="22" fill="#FAF6F0" />
+  <!-- Basket Body -->
+  <path d="M126 248H386L354 388C349 410 330 424 307 424H205C182 424 163 410 158 388L126 248Z" fill="#FAF6F0" fill-opacity="0.94" />
+  <!-- Rupee Accent Badge -->
+  <circle cx="256" cy="336" r="56" fill="#0F5C4C" />
+  <path d="M235 311H277M235 327H277M247 311C259 311 267 317 267 327C267 337 258 343 244 343H238L267 368" stroke="#FAF6F0" stroke-width="11" stroke-linecap="round" stroke-linejoin="round" />
+  <!-- Small Gold Corner Spark -->
+  <circle cx="378" cy="144" r="22" fill="#E6A73C" />
+</svg>

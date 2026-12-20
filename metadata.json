@@ -1,0 +1,6 @@
+{
+  "name": "Shopping Hisab",
+  "description": "AI-powered Indian household grocery planner, bill scanner, price history tracker, and expense manager.",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,584 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isNonNegNumber(n, maxVal) {
+      return n is number && n >= 0 && n <= maxVal;
+    }
+
+    function isShortString(s, maxLen) {
+      return s is string && s.size() <= maxLen;
+    }
+
+    function isBoundedNonEmptyString(s, maxLen) {
+      return s is string && s.size() >= 1 && s.size() <= maxLen;
+    }
+
+    function isStringList(arr, maxItems) {
+      return arr is list && arr.size() <= maxItems && (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'displayName', 'currency', 'preferredUnits',
+          'language', 'theme', 'monthlyBudget', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'displayName', 'email', 'photoURL', 'phone', 'profileNote',
+          'currency', 'preferredUnits', 'language', 'theme', 'monthlyBudget',
+          'defaultShop', 'state', 'district', 'locality', 'postalCode',
+          'preferredMarket', 'driveFolderId', 'driveAccountEmail',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && isBoundedNonEmptyString(data.displayName, 100)
+        && (!('email' in data) || isShortString(data.email, 200))
+        && (!('photoURL' in data) || isShortString(data.photoURL, 500))
+        && (!('phone' in data) || isShortString(data.phone, 24))
+        && (!('profileNote' in data) || isShortString(data.profileNote, 300))
+        && (!('defaultShop' in data) || isShortString(data.defaultShop, 100))
+        && (!('state' in data) || isShortString(data.state, 80))
+        && (!('district' in data) || isShortString(data.district, 80))
+        && (!('locality' in data) || isShortString(data.locality, 120))
+        && (!('postalCode' in data) || (data.postalCode is string && (data.postalCode == '' || data.postalCode.matches('^[0-9]{6}$'))))
+        && (!('preferredMarket' in data) || isShortString(data.preferredMarket, 120))
+        && (!('driveFolderId' in data) || isShortString(data.driveFolderId, 160))
+        && (!('driveAccountEmail' in data) || isShortString(data.driveAccountEmail, 200))
+        && data.currency in ['INR']
+        && data.preferredUnits in ['metric', 'household']
+        && data.language in ['en', 'hi-en']
+        && data.theme in ['light', 'dark', 'system']
+        && isNonNegNumber(data.monthlyBudget, 10000000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidList(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'category', 'notes', 'sortOrder', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'category', 'notes', 'sortOrder', 'createdAt', 'updatedAt'])
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && isBoundedNonEmptyString(data.name, 80)
+        && isShortString(data.category, 60)
+        && isShortString(data.notes, 300)
+        && isNonNegNumber(data.sortOrder, 100000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidItem(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'listId', 'name', 'quantity', 'unit', 'category', 'notes', 'status',
+          'excludedFromEstimate', 'estimatedUnitPrice', 'estimatedTotal', 'priceSource',
+          'priceConfidence', 'actualQuantity', 'actualUnitPrice', 'actualTotal', 'shopName',
+          'substituteName', 'sessionId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'listId', 'name', 'quantity', 'unit', 'brand', 'category', 'notes', 'status',
+          'excludedFromEstimate', 'priceUnavailable', 'estimatedUnitPrice', 'estimatedTotal', 'priceSource',
+          'priceConfidence', 'actualQuantity', 'actualUnitPrice', 'actualTotal', 'shopName',
+          'substituteName', 'sessionId', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && isValidId(data.listId)
+        && isBoundedNonEmptyString(data.name, 100)
+        && isNonNegNumber(data.quantity, 100000)
+        && isShortString(data.unit, 32)
+        && (!('brand' in data) || isShortString(data.brand, 80))
+        && isBoundedNonEmptyString(data.category, 60)
+        && isShortString(data.notes, 300)
+        && data.status in ['pending', 'purchased', 'partial', 'unavailable', 'not_purchased', 'substituted']
+        && data.excludedFromEstimate is bool
+        && (!('priceUnavailable' in data) || data.priceUnavailable is bool)
+        && isNonNegNumber(data.estimatedUnitPrice, 1000000)
+        && isNonNegNumber(data.estimatedTotal, 10000000)
+        && data.priceSource in ['none', 'user', 'history', 'ai', 'verified']
+        && data.priceConfidence in ['low', 'medium', 'high', 'none']
+        && isNonNegNumber(data.actualQuantity, 100000)
+        && isNonNegNumber(data.actualUnitPrice, 1000000)
+        && isNonNegNumber(data.actualTotal, 10000000)
+        && isShortString(data.shopName, 100)
+        && isShortString(data.substituteName, 100)
+        && isShortString(data.sessionId, 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSession(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'status', 'stage', 'selectedListIds', 'shopNames',
+          'estimatedTotal', 'calculatedActualTotal', 'finalActualTotal', 'finalAdjustmentNote',
+          'purchasedCount', 'pendingCount', 'billCount', 'unverifiedBillCount',
+          'savingsOrOverspend', 'notes', 'completedAtMs', 'tripDate', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'status', 'stage', 'selectedListIds', 'shopNames',
+          'estimatedTotal', 'calculatedActualTotal', 'finalActualTotal', 'finalAdjustmentNote',
+          'purchasedCount', 'pendingCount', 'billCount', 'unverifiedBillCount',
+          'savingsOrOverspend', 'notes', 'completedAtMs', 'tripDate',
+          'estimateReviewed', 'estimateSkipped', 'estimateOutdated', 'estimateItemsSignature',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && isBoundedNonEmptyString(data.title, 100)
+        && data.status in ['planning', 'estimating', 'shopping', 'finishing', 'completed']
+        && data.stage is number && data.stage >= 1 && data.stage <= 4
+        && isStringList(data.selectedListIds, 50)
+        && isStringList(data.shopNames, 30)
+        && isNonNegNumber(data.estimatedTotal, 10000000)
+        && isNonNegNumber(data.calculatedActualTotal, 10000000)
+        && isNonNegNumber(data.finalActualTotal, 10000000)
+        && isShortString(data.finalAdjustmentNote, 300)
+        && isNonNegNumber(data.purchasedCount, 5000)
+        && isNonNegNumber(data.pendingCount, 5000)
+        && isNonNegNumber(data.billCount, 500)
+        && isNonNegNumber(data.unverifiedBillCount, 500)
+        && data.savingsOrOverspend is number && data.savingsOrOverspend >= -10000000 && data.savingsOrOverspend <= 10000000
+        && isShortString(data.notes, 400)
+        && isNonNegNumber(data.completedAtMs, 9999999999999)
+        && isShortString(data.tripDate, 32)
+        && (!('estimateReviewed' in data) || data.estimateReviewed is bool)
+        && (!('estimateSkipped' in data) || data.estimateSkipped is bool)
+        && (!('estimateOutdated' in data) || data.estimateOutdated is bool)
+        && (!('estimateItemsSignature' in data) || isShortString(data.estimateItemsSignature, 1200))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPurchase(data, userId, sessionId) {
+      return data.keys().hasAll([
+          'ownerId', 'sessionId', 'sourceItemId', 'itemName', 'category', 'plannedQuantity',
+          'quantityPurchased', 'unit', 'estimatedUnitPrice', 'estimatedTotal', 'unitPrice',
+          'totalPrice', 'shopName', 'status', 'substituteName', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'sessionId', 'sourceItemId', 'itemName', 'category', 'plannedQuantity',
+          'quantityPurchased', 'unit', 'estimatedUnitPrice', 'estimatedTotal', 'unitPrice',
+          'totalPrice', 'shopName', 'status', 'substituteName', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == userId
+        && data.sessionId == sessionId
+        && isValidId(data.ownerId)
+        && isValidId(data.sessionId)
+        && isShortString(data.sourceItemId, 128)
+        && isBoundedNonEmptyString(data.itemName, 100)
+        && isBoundedNonEmptyString(data.category, 60)
+        && isNonNegNumber(data.plannedQuantity, 100000)
+        && isNonNegNumber(data.quantityPurchased, 100000)
+        && isShortString(data.unit, 32)
+        && isNonNegNumber(data.estimatedUnitPrice, 1000000)
+        && isNonNegNumber(data.estimatedTotal, 10000000)
+        && isNonNegNumber(data.unitPrice, 1000000)
+        && isNonNegNumber(data.totalPrice, 10000000)
+        && isShortString(data.shopName, 100)
+        && data.status in ['pending', 'purchased', 'partial', 'unavailable', 'not_purchased', 'substituted']
+        && isShortString(data.substituteName, 100)
+        && isShortString(data.notes, 300)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBill(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'sessionId', 'shopName', 'purchaseDate', 'subtotal', 'tax', 'discount',
+          'totalAmount', 'itemsSum', 'status', 'imageHash', 'receiptId', 'lineItems', 'notes',
+          'discrepancyFlag', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'sessionId', 'shopName', 'receiptNumber', 'purchaseDate', 'subtotal',
+          'tax', 'discount', 'otherCharges', 'roundOff', 'adjustments', 'taxInclusive',
+          'totalAmount', 'itemsSum', 'status',
+          'includedInActual', 'duplicateOfBillId', 'driveFileId', 'driveWebViewLink',
+          'imageHash', 'receiptId', 'lineItems', 'notes', 'discrepancyFlag',
+          'mathStatus', 'mathDifference', 'ocrSnapshotJson', 'verificationHistory',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && isShortString(data.sessionId, 128)
+        && isShortString(data.shopName, 120)
+        && (!('receiptNumber' in data) || isShortString(data.receiptNumber, 80))
+        && isShortString(data.purchaseDate, 32)
+        && isNonNegNumber(data.subtotal, 10000000)
+        && isNonNegNumber(data.tax, 1000000)
+        && isNonNegNumber(data.discount, 1000000)
+        && (!('otherCharges' in data) || isNonNegNumber(data.otherCharges, 1000000))
+        && (!('roundOff' in data) || (data.roundOff is number && data.roundOff >= -1000 && data.roundOff <= 1000))
+        && (!('adjustments' in data) || (data.adjustments is number && data.adjustments >= -1000000 && data.adjustments <= 1000000))
+        && (!('taxInclusive' in data) || data.taxInclusive is bool)
+        && isNonNegNumber(data.totalAmount, 10000000)
+        && isNonNegNumber(data.itemsSum, 10000000)
+        && data.status in ['uploaded', 'pending_review', 'needs_correction', 'verified', 'unverified', 'duplicate', 'void', 'excluded', 'failed']
+        && (!('includedInActual' in data) || data.includedInActual is bool)
+        && (!('duplicateOfBillId' in data) || isShortString(data.duplicateOfBillId, 128))
+        && (!('driveFileId' in data) || isShortString(data.driveFileId, 160))
+        && (!('driveWebViewLink' in data) || isShortString(data.driveWebViewLink, 600))
+        && isShortString(data.imageHash, 128)
+        && isShortString(data.receiptId, 128)
+        && data.lineItems is list && data.lineItems.size() <= 120
+        && (data.lineItems.size() == 0 || data.lineItems[0] is map)
+        && isShortString(data.notes, 300)
+        && data.discrepancyFlag is bool
+        && (!('mathStatus' in data) || data.mathStatus in ['passed', 'mismatch'])
+        && (!('mathDifference' in data) || (data.mathDifference is number && data.mathDifference >= -10000000 && data.mathDifference <= 10000000))
+        && (!('ocrSnapshotJson' in data) || isShortString(data.ocrSnapshotJson, 2000))
+        && (!('verificationHistory' in data) || (data.verificationHistory is list && data.verificationHistory.size() <= 30 && (data.verificationHistory.size() == 0 || data.verificationHistory[0] is map)))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReceipt(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'billId', 'sessionId', 'fileName', 'mimeType', 'fileSize',
+          'imageHash', 'storageUrl', 'storageMode', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'billId', 'sessionId', 'fileName', 'mimeType', 'fileSize',
+          'imageHash', 'storageUrl', 'driveFileId', 'driveFolderId', 'storageMode', 'createdAt'
+        ])
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && isValidId(data.billId)
+        && isShortString(data.sessionId, 128)
+        && isBoundedNonEmptyString(data.fileName, 180)
+        && isBoundedNonEmptyString(data.mimeType, 64)
+        && isNonNegNumber(data.fileSize, 15000000)
+        && isBoundedNonEmptyString(data.imageHash, 128)
+        && isShortString(data.storageUrl, 800)
+        && (!('driveFileId' in data) || isShortString(data.driveFileId, 160))
+        && (!('driveFolderId' in data) || isShortString(data.driveFolderId, 160))
+        && data.storageMode in ['google_drive', 'cloud', 'device_local']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPriceHistory(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'itemKey', 'itemName', 'category', 'originalQuantity', 'originalUnit',
+          'originalTotal', 'baseUnit', 'pricePerBaseUnit', 'shopName', 'sessionId',
+          'purchasedDate', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'itemKey', 'itemName', 'category', 'originalQuantity', 'originalUnit',
+          'originalTotal', 'baseUnit', 'pricePerBaseUnit', 'shopName', 'sessionId',
+          'purchasedDate', 'createdAt'
+        ])
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && isBoundedNonEmptyString(data.itemKey, 100)
+        && isBoundedNonEmptyString(data.itemName, 100)
+        && isBoundedNonEmptyString(data.category, 60)
+        && isNonNegNumber(data.originalQuantity, 100000)
+        && isBoundedNonEmptyString(data.originalUnit, 32)
+        && isNonNegNumber(data.originalTotal, 10000000)
+        && isBoundedNonEmptyString(data.baseUnit, 32)
+        && isNonNegNumber(data.pricePerBaseUnit, 10000000)
+        && isShortString(data.shopName, 100)
+        && isValidId(data.sessionId)
+        && isShortString(data.purchasedDate, 32)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidLocalQuote(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'itemKey', 'itemName', 'quantity', 'unit', 'baseUnit',
+          'priceTotal', 'pricePerBaseUnit', 'shopName', 'locality', 'sourceUrl',
+          'checkedDate', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'itemKey', 'itemName', 'quantity', 'unit', 'baseUnit',
+          'priceTotal', 'pricePerBaseUnit', 'shopName', 'locality', 'sourceUrl',
+          'checkedDate', 'createdAt'
+        ])
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && isBoundedNonEmptyString(data.itemKey, 100)
+        && isBoundedNonEmptyString(data.itemName, 100)
+        && isNonNegNumber(data.quantity, 100000)
+        && isBoundedNonEmptyString(data.unit, 32)
+        && isBoundedNonEmptyString(data.baseUnit, 32)
+        && isNonNegNumber(data.priceTotal, 10000000)
+        && isNonNegNumber(data.pricePerBaseUnit, 10000000)
+        && isBoundedNonEmptyString(data.shopName, 100)
+        && isShortString(data.locality, 120)
+        && isShortString(data.sourceUrl, 500)
+        && isShortString(data.checkedDate, 32)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEstimateVersion(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'sessionId', 'label', 'totalEstimated', 'itemCount', 'sourceSummary', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'sessionId', 'label', 'totalEstimated', 'itemCount', 'sourceSummary', 'createdAt'
+        ])
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && isShortString(data.sessionId, 128)
+        && isBoundedNonEmptyString(data.label, 100)
+        && isNonNegNumber(data.totalEstimated, 10000000)
+        && isNonNegNumber(data.itemCount, 5000)
+        && isShortString(data.sourceSummary, 240)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAuditEvent(data, userId) {
+      return data.keys().hasAll(['ownerId', 'eventType', 'summary', 'refId', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'eventType', 'summary', 'refId', 'createdAt'])
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.eventType in ['trip_completed', 'trip_deleted', 'bill_verified', 'export_csv', 'export_pdf', 'list_deleted', 'drive_upload', 'estimate_snapshot']
+        && isBoundedNonEmptyString(data.summary, 240)
+        && isShortString(data.refId, 128)
+        && data.createdAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'email', 'photoURL', 'phone', 'profileNote', 'preferredUnits',
+          'language', 'theme', 'monthlyBudget', 'defaultShop',
+          'state', 'district', 'locality', 'postalCode',
+          'preferredMarket', 'driveFolderId', 'driveAccountEmail', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
+
+      match /lists/{listId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(listId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(listId)
+          && isValidList(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(listId)
+          && isValidList(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'notes', 'sortOrder', 'updatedAt']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(listId);
+      }
+
+      match /items/{itemId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(itemId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(itemId)
+          && isValidItem(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId)/lists/$(incoming().listId));
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(itemId)
+          && isValidItem(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (incoming().listId == existing().listId || exists(/databases/$(database)/documents/users/$(userId)/lists/$(incoming().listId)))
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'quantity', 'unit', 'brand', 'category', 'notes', 'listId', 'excludedFromEstimate', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'estimatedUnitPrice', 'estimatedTotal', 'priceSource', 'priceConfidence', 'excludedFromEstimate', 'priceUnavailable', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'actualQuantity', 'actualUnitPrice', 'actualTotal',
+              'shopName', 'substituteName', 'notes', 'sessionId', 'updatedAt'
+            ])
+          );
+        allow delete: if isVerifiedOwner(userId) && isValidId(itemId);
+      }
+
+      match /sessions/{sessionId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(sessionId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(sessionId)
+          && isValidSession(incoming(), userId)
+          && incoming().status in ['planning', 'estimating', 'shopping']
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(sessionId)
+          && isValidSession(incoming(), userId)
+          && existing().status != 'completed'
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'status', 'stage', 'selectedListIds', 'shopNames',
+              'estimatedTotal', 'calculatedActualTotal', 'purchasedCount',
+              'pendingCount', 'billCount', 'unverifiedBillCount', 'notes', 'tripDate',
+              'estimateReviewed', 'estimateSkipped', 'estimateOutdated', 'estimateItemsSignature',
+              'updatedAt'
+            ])
+            || (
+              incoming().status == 'completed'
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'stage', 'shopNames', 'estimatedTotal', 'calculatedActualTotal',
+                'finalActualTotal', 'finalAdjustmentNote', 'purchasedCount', 'pendingCount',
+                'billCount', 'unverifiedBillCount', 'savingsOrOverspend', 'completedAtMs',
+                'notes', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(sessionId);
+
+        match /purchases/{purchaseId} {
+          allow get: if isOwner(userId) && isValidId(userId) && isValidId(sessionId) && isValidId(purchaseId);
+          allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+          allow create: if isVerifiedOwner(userId)
+            && isValidId(sessionId)
+            && isValidId(purchaseId)
+            && isValidPurchase(incoming(), userId, sessionId)
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && exists(/databases/$(database)/documents/users/$(userId)/sessions/$(sessionId));
+          allow update: if isVerifiedOwner(userId)
+            && isValidId(sessionId)
+            && isValidId(purchaseId)
+            && isValidPurchase(incoming(), userId, sessionId)
+            && incoming().ownerId == existing().ownerId
+            && incoming().sessionId == existing().sessionId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && get(/databases/$(database)/documents/users/$(userId)/sessions/$(sessionId)).data.status != 'completed'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'quantityPurchased', 'unit', 'unitPrice', 'totalPrice',
+              'shopName', 'status', 'substituteName', 'notes', 'updatedAt'
+            ]);
+          allow delete: if isVerifiedOwner(userId)
+            && isValidId(sessionId)
+            && isValidId(purchaseId);
+        }
+      }
+
+      match /bills/{billId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(billId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(billId)
+          && isValidBill(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(billId)
+          && isValidBill(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'sessionId', 'shopName', 'receiptNumber', 'purchaseDate', 'subtotal', 'tax',
+            'discount', 'otherCharges', 'roundOff', 'adjustments', 'taxInclusive',
+            'totalAmount', 'itemsSum', 'status',
+            'includedInActual', 'duplicateOfBillId', 'driveFileId', 'driveWebViewLink',
+            'lineItems', 'notes', 'discrepancyFlag',
+            'mathStatus', 'mathDifference', 'ocrSnapshotJson', 'verificationHistory',
+            'updatedAt'
+          ]);
+        allow delete: if isVerifiedOwner(userId) && isValidId(billId);
+      }
+
+      match /receipts/{receiptId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(receiptId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(receiptId)
+          && isValidReceipt(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow delete: if isVerifiedOwner(userId) && isValidId(receiptId);
+      }
+
+      match /priceHistory/{priceId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(priceId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(priceId)
+          && isValidPriceHistory(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow delete: if isVerifiedOwner(userId) && isValidId(priceId);
+      }
+
+      match /localQuotes/{quoteId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(quoteId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(quoteId)
+          && isValidLocalQuote(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow delete: if isVerifiedOwner(userId) && isValidId(quoteId);
+      }
+
+      match /estimateVersions/{versionId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(versionId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(versionId)
+          && isValidEstimateVersion(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow delete: if isVerifiedOwner(userId) && isValidId(versionId);
+      }
+
+      match /auditEvents/{eventId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(eventId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(eventId)
+          && isValidAuditEvent(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow delete: if isVerifiedOwner(userId) && isValidId(eventId);
+      }
+    }
+  }
+}

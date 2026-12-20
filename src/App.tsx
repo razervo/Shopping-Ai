@@ -1,0 +1,2573 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { WifiOff, Loader2, HardDrive, RotateCcw } from 'lucide-react';
+import {
+  type ActualPurchase,
+  type Bill,
+  type EstimateVersion,
+  type ItemStatus,
+  type LocalQuote,
+  type NavTab,
+  type PriceHistoryEntry,
+  type ShoppingItem,
+  type ShoppingList,
+  type ShoppingSession,
+  type UserProfile,
+} from './types';
+import { auth, googleProvider, testConnection } from './lib/firebase';
+import {
+  type DeletedTripSnapshot,
+  fetchBills,
+  fetchEstimateVersions,
+  fetchItems,
+  fetchLists,
+  fetchLocalQuotes,
+  fetchPriceHistory,
+  fetchSessionPurchases,
+  fetchSessions,
+  getOrCreateUserProfile,
+} from './lib/db';
+import {
+  clearDriveToken,
+  connectGoogleDrive,
+  deleteDriveReceiptFile,
+  DriveAuthError,
+  ensureShoppingHisabFolder,
+  fetchDriveReceiptObjectUrl,
+  getCachedDriveToken,
+  loadWorkspaceSnapshotFromDrive,
+  saveWorkspaceSnapshotToDrive,
+  setDriveTokenFromCredential,
+  uploadReceiptToDrive,
+} from './lib/drive';
+import {
+  buildWorkspaceSnapshot,
+  clearWorkspaceFromIDB,
+  computeCompletedTripLocal,
+  createDefaultGuestProfile,
+  createLocalEntityId,
+  type DriveWorkspaceSnapshot,
+  GUEST_USER_UID,
+  isGuestModeSelected,
+  isWorkspaceNonEmpty,
+  loadWorkspaceFromIDB,
+  mergeWorkspaceSnapshots,
+  saveWorkspaceToIDB,
+  setGuestModeSelected,
+} from './lib/localWorkspace';
+import { clearAllLocalDrafts, deleteLocalReceiptImage } from './lib/storage';
+import { makeItemKey, makeSafeId, normalizePrice, todayISO } from './lib/units';
+import { isProfileSetupComplete, isBillExcluded } from './lib/validation';
+import { AuthScreen } from './components/AuthScreen';
+import { BottomNav } from './components/BottomNav';
+import { HomeView } from './components/HomeView';
+import { ShoppingView } from './components/ShoppingView';
+import { HistoryView } from './components/HistoryView';
+import { ReportsView } from './components/ReportsView';
+import { ProfileView } from './components/ProfileView';
+import { ProfileSetupView } from './components/ProfileSetupView';
+import { AiEntrySheet } from './components/AiEntrySheet';
+import { BillScannerModal, type SaveBillPayload } from './components/BillScannerModal';
+import { BillCrossCheckSheet } from './components/BillCrossCheckSheet';
+import { DeleteTripModal } from './components/DeleteTripModal';
+import { PrivacyTermsModal } from './components/PrivacyTermsModal';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { validateSavedBillMath } from './lib/billMath';
+import {
+  buildBillCrossCheck,
+  convertQuantityBetweenUnits,
+  type CrossCheckDecision,
+} from './lib/billCrossCheck';
+
+export default function App() {
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [isGuestMode, setIsGuestMode] = useState<boolean>(() => isGuestModeSelected());
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const [dataLoading, setDataLoading] = useState(false);
+  const [globalError, setGlobalError] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [isOnline, setIsOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
+
+  const [activeTab, setActiveTab] = useState<NavTab>('home');
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [lists, setLists] = useState<ShoppingList[]>([]);
+  const [items, setItems] = useState<ShoppingItem[]>([]);
+  const [sessions, setSessions] = useState<ShoppingSession[]>([]);
+  const [bills, setBills] = useState<Bill[]>([]);
+  const [priceHistory, setPriceHistory] = useState<PriceHistoryEntry[]>([]);
+  const [localQuotes, setLocalQuotes] = useState<LocalQuote[]>([]);
+  const [estimateVersions, setEstimateVersions] = useState<EstimateVersion[]>([]);
+  const [selectedSessionId, setSelectedSessionId] = useState<string>('');
+
+  const [driveConnected, setDriveConnected] = useState(false);
+  const [driveTokenExpired, setDriveTokenExpired] = useState(false);
+  const [driveBusy, setDriveBusy] = useState(false);
+  const [driveSyncBusy, setDriveSyncBusy] = useState(false);
+  const [driveLastSyncMs, setDriveLastSyncMs] = useState(0);
+  const [pendingDriveSync, setPendingDriveSync] = useState(false);
+  const [driveError, setDriveError] = useState<string | null>(null);
+
+  const [legalModalTab, setLegalModalTab] = useState<'privacy' | 'terms' | null>(() => {
+    if (typeof window === 'undefined') return null;
+    if (window.location.pathname === '/privacy') return 'privacy';
+    if (window.location.pathname === '/terms') return 'terms';
+    return null;
+  });
+
+  const [aiSheetOpen, setAiSheetOpen] = useState(false);
+  const [aiSheetMode, setAiSheetMode] = useState<'bulk' | 'voice' | 'scan'>('bulk');
+  const [aiSheetListId, setAiSheetListId] = useState('');
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [editingBill, setEditingBill] = useState<Bill | null>(null);
+  const [crossCheckBill, setCrossCheckBill] = useState<Bill | null>(null);
+  const [crossCheckQueue, setCrossCheckQueue] = useState<Bill[]>([]);
+  const [historySelectedSession, setHistorySelectedSession] = useState<ShoppingSession | null>(null);
+  const [deleteTripTarget, setDeleteTripTarget] = useState<ShoppingSession | null>(null);
+  const [recentlyDeletedTrips, setRecentlyDeletedTrips] = useState<DeletedTripSnapshot[]>([]);
+  const [undoDeleteSnapshot, setUndoDeleteSnapshot] = useState<DeletedTripSnapshot | null>(null);
+  const [authSwitching, setAuthSwitching] = useState(false);
+
+  const activeUidRef = useRef<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const driveSyncTimerRef = useRef<number | null>(null);
+  const driveDataFileIdRef = useRef<string>('');
+  const purchasesBySessionRef = useRef<Record<string, ActualPurchase[]>>({});
+  const stateRef = useRef({
+    profile: null as UserProfile | null,
+    lists: [] as ShoppingList[],
+    items: [] as ShoppingItem[],
+    sessions: [] as ShoppingSession[],
+    bills: [] as Bill[],
+    priceHistory: [] as PriceHistoryEntry[],
+    localQuotes: [] as LocalQuote[],
+    estimateVersions: [] as EstimateVersion[],
+  });
+
+  stateRef.current = {
+    profile,
+    lists,
+    items,
+    sessions,
+    bills,
+    priceHistory,
+    localQuotes,
+    estimateVersions,
+  };
+
+  const activeUid = user?.uid || (isGuestMode ? GUEST_USER_UID : null);
+
+  const showToast = useCallback((msg: string, undoSnapshot?: DeletedTripSnapshot) => {
+    setToast(msg);
+    setUndoDeleteSnapshot(undoSnapshot || null);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(
+      () => {
+        setToast((cur) => (cur === msg ? null : cur));
+        if (undoSnapshot) {
+          setUndoDeleteSnapshot((cur) => (cur?.session.id === undoSnapshot.session.id ? null : cur));
+        }
+      },
+      undoSnapshot ? 8000 : 3500,
+    );
+  }, []);
+
+  const clearWorkspaceState = useCallback((alsoClearDrafts = false) => {
+    if (driveSyncTimerRef.current) {
+      window.clearTimeout(driveSyncTimerRef.current);
+      driveSyncTimerRef.current = null;
+    }
+    activeUidRef.current = null;
+    driveDataFileIdRef.current = '';
+    purchasesBySessionRef.current = {};
+    clearDriveToken();
+    setDriveConnected(false);
+    setDriveTokenExpired(false);
+    setDriveSyncBusy(false);
+    setDriveLastSyncMs(0);
+    setPendingDriveSync(false);
+    setDriveError(null);
+    setProfile(null);
+    setLists([]);
+    setItems([]);
+    setSessions([]);
+    setBills([]);
+    setPriceHistory([]);
+    setLocalQuotes([]);
+    setEstimateVersions([]);
+    setSelectedSessionId('');
+    setHistorySelectedSession(null);
+    setEditingBill(null);
+    setCrossCheckBill(null);
+    setCrossCheckQueue([]);
+    setScannerOpen(false);
+    setAiSheetOpen(false);
+    setDeleteTripTarget(null);
+    setRecentlyDeletedTrips([]);
+    setUndoDeleteSnapshot(null);
+    setGlobalError(null);
+    if (alsoClearDrafts) clearAllLocalDrafts();
+  }, []);
+
+  // Open queued bills for cross-check & auto-update cleanly after BillScannerModal closes
+  useEffect(() => {
+    if (!scannerOpen && !crossCheckBill && crossCheckQueue.length > 0) {
+      const [next, ...rest] = crossCheckQueue;
+      setCrossCheckBill(next);
+      setCrossCheckQueue(rest);
+    }
+  }, [scannerOpen, crossCheckBill, crossCheckQueue]);
+
+  // Boot connectivity check
+  useEffect(() => {
+    void testConnection();
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  // Theme sync with @custom-variant dark
+  useEffect(() => {
+    const pref = profile?.theme || 'light';
+    const root = document.documentElement;
+    const apply = () => {
+      const dark =
+        pref === 'dark' ||
+        (pref === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      root.classList.toggle('dark', dark);
+    };
+    apply();
+    if (pref === 'system') {
+      const mq = window.matchMedia('(prefers-color-scheme: dark)');
+      mq.addEventListener('change', apply);
+      return () => mq.removeEventListener('change', apply);
+    }
+  }, [profile?.theme]);
+
+  // Android back-navigation support
+  useEffect(() => {
+    const handlePop = () => {
+      if (scannerOpen) {
+        setScannerOpen(false);
+      } else if (aiSheetOpen) {
+        setAiSheetOpen(false);
+      } else if (activeTab !== 'home') {
+        setActiveTab('home');
+      }
+    };
+    window.addEventListener('popstate', handlePop);
+    return () => window.removeEventListener('popstate', handlePop);
+  }, [scannerOpen, aiSheetOpen, activeTab]);
+
+  const navigateTab = (tab: NavTab) => {
+    if (tab !== activeTab) {
+      window.history.pushState({ tab }, '');
+      setActiveTab(tab);
+    }
+  };
+
+  // Push current workspace snapshot directly into the user's own Google Drive
+  const flushDriveSyncNow = useCallback(
+    async (explicitUid?: string, explicitSnapshot?: DriveWorkspaceSnapshot): Promise<boolean> => {
+      const uid = explicitUid || activeUidRef.current;
+      if (!uid || uid === GUEST_USER_UID) return false;
+      const token = getCachedDriveToken();
+      if (!token) {
+        if (stateRef.current.profile?.driveAccountEmail) {
+          setDriveConnected(false);
+          setDriveTokenExpired(true);
+        }
+        return false;
+      }
+
+      const snap =
+        explicitSnapshot ||
+        buildWorkspaceSnapshot({
+          userEmail: stateRef.current.profile?.email || '',
+          profile: stateRef.current.profile,
+          lists: stateRef.current.lists,
+          items: stateRef.current.items,
+          sessions: stateRef.current.sessions,
+          bills: stateRef.current.bills,
+          priceHistory: stateRef.current.priceHistory,
+          localQuotes: stateRef.current.localQuotes,
+          estimateVersions: stateRef.current.estimateVersions,
+          purchasesBySession: purchasesBySessionRef.current,
+        });
+
+      setDriveSyncBusy(true);
+      try {
+        const folderId = await ensureShoppingHisabFolder(
+          token,
+          snap.profile?.driveFolderId || undefined,
+        );
+        if (snap.profile && snap.profile.driveFolderId !== folderId) {
+          snap.profile = { ...snap.profile, driveFolderId: folderId };
+          setProfile((prev) => (prev ? { ...prev, driveFolderId: folderId } : prev));
+        }
+        const { fileId, syncedAtMs } = await saveWorkspaceSnapshotToDrive({
+          accessToken: token,
+          folderId,
+          snapshot: snap,
+          knownFileId: driveDataFileIdRef.current || undefined,
+        });
+        driveDataFileIdRef.current = fileId;
+        setDriveLastSyncMs(syncedAtMs);
+        setPendingDriveSync(false);
+        setDriveConnected(true);
+        setDriveTokenExpired(false);
+        await saveWorkspaceToIDB({
+          uid,
+          snapshot: snap,
+          pendingDriveSync: false,
+          lastDriveSyncMs: syncedAtMs,
+          driveDataFileId: fileId,
+        });
+        return true;
+      } catch (err) {
+        if (err instanceof DriveAuthError) {
+          setDriveConnected(false);
+          setDriveTokenExpired(true);
+        }
+        return false;
+      } finally {
+        setDriveSyncBusy(false);
+      }
+    },
+    [],
+  );
+
+  // Immediately write mutations to local IndexedDB (0 Firestore quota), then schedule Drive sync
+  const commitWorkspaceMutation = useCallback(
+    (patch: {
+      profile?: UserProfile | null;
+      lists?: ShoppingList[];
+      items?: ShoppingItem[];
+      sessions?: ShoppingSession[];
+      bills?: Bill[];
+      priceHistory?: PriceHistoryEntry[];
+      localQuotes?: LocalQuote[];
+      estimateVersions?: EstimateVersion[];
+      purchasesBySession?: Record<string, ActualPurchase[]>;
+    }) => {
+      const uid = activeUidRef.current;
+      const cur = stateRef.current;
+      const nextProfile = patch.profile !== undefined ? patch.profile : cur.profile;
+      const nextLists = patch.lists !== undefined ? patch.lists : cur.lists;
+      const nextItems = patch.items !== undefined ? patch.items : cur.items;
+      const nextSessions = patch.sessions !== undefined ? patch.sessions : cur.sessions;
+      const nextBills = patch.bills !== undefined ? patch.bills : cur.bills;
+      const nextPriceHistory = patch.priceHistory !== undefined ? patch.priceHistory : cur.priceHistory;
+      const nextLocalQuotes = patch.localQuotes !== undefined ? patch.localQuotes : cur.localQuotes;
+      const nextEstimateVersions =
+        patch.estimateVersions !== undefined ? patch.estimateVersions : cur.estimateVersions;
+      if (patch.purchasesBySession !== undefined) {
+        purchasesBySessionRef.current = patch.purchasesBySession;
+      }
+      stateRef.current = {
+        profile: nextProfile,
+        lists: nextLists,
+        items: nextItems,
+        sessions: nextSessions,
+        bills: nextBills,
+        priceHistory: nextPriceHistory,
+        localQuotes: nextLocalQuotes,
+        estimateVersions: nextEstimateVersions,
+      };
+
+      if (patch.profile !== undefined) setProfile(nextProfile);
+      if (patch.lists !== undefined) setLists(nextLists);
+      if (patch.items !== undefined) setItems(nextItems);
+      if (patch.sessions !== undefined) setSessions(nextSessions);
+      if (patch.bills !== undefined) setBills(nextBills);
+      if (patch.priceHistory !== undefined) setPriceHistory(nextPriceHistory);
+      if (patch.localQuotes !== undefined) setLocalQuotes(nextLocalQuotes);
+      if (patch.estimateVersions !== undefined) setEstimateVersions(nextEstimateVersions);
+
+      if (!uid) return;
+      const snapshot = buildWorkspaceSnapshot({
+        userEmail: nextProfile?.email || '',
+        updatedAtMs: Date.now(),
+        profile: nextProfile,
+        lists: nextLists,
+        items: nextItems,
+        sessions: nextSessions,
+        bills: nextBills,
+        priceHistory: nextPriceHistory,
+        localQuotes: nextLocalQuotes,
+        estimateVersions: nextEstimateVersions,
+        purchasesBySession: purchasesBySessionRef.current,
+      });
+
+      const needsDrive = uid !== GUEST_USER_UID;
+      if (needsDrive) setPendingDriveSync(true);
+
+      void saveWorkspaceToIDB({
+        uid,
+        snapshot,
+        pendingDriveSync: needsDrive,
+        lastDriveSyncMs: driveLastSyncMs,
+        driveDataFileId: driveDataFileIdRef.current,
+      });
+
+      if (needsDrive && navigator.onLine && getCachedDriveToken()) {
+        if (driveSyncTimerRef.current) window.clearTimeout(driveSyncTimerRef.current);
+        driveSyncTimerRef.current = window.setTimeout(() => {
+          void flushDriveSyncNow(uid);
+        }, 1200);
+      }
+    },
+    [driveLastSyncMs, flushDriveSyncNow],
+  );
+
+  // Flush pending offline Drive sync whenever connectivity comes back
+  useEffect(() => {
+    if (isOnline && pendingDriveSync && activeUid && activeUid !== GUEST_USER_UID && getCachedDriveToken()) {
+      void flushDriveSyncNow(activeUid);
+    }
+  }, [isOnline, pendingDriveSync, activeUid, flushDriveSyncNow]);
+
+  // Auth listener — supports both Firebase Google users and free local-device guest mode
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (nextUser) => {
+      const prevUid = activeUidRef.current;
+      if (nextUser) {
+        setGuestModeSelected(false);
+        setIsGuestMode(false);
+        if (prevUid && prevUid !== nextUser.uid && prevUid !== GUEST_USER_UID) {
+          clearWorkspaceState(true);
+        }
+        activeUidRef.current = nextUser.uid;
+      } else if (!isGuestModeSelected()) {
+        clearWorkspaceState(true);
+      }
+      setUser(nextUser);
+      setAuthReady(true);
+    });
+    return unsub;
+  }, [clearWorkspaceState]);
+
+  const applyWorkspaceSnapshot = useCallback((snap: DriveWorkspaceSnapshot) => {
+    purchasesBySessionRef.current = snap.purchasesBySession || {};
+    stateRef.current = {
+      profile: snap.profile || null,
+      lists: snap.lists || [],
+      items: snap.items || [],
+      sessions: snap.sessions || [],
+      bills: snap.bills || [],
+      priceHistory: snap.priceHistory || [],
+      localQuotes: snap.localQuotes || [],
+      estimateVersions: snap.estimateVersions || [],
+    };
+    setProfile(snap.profile || null);
+    setLists(snap.lists || []);
+    setItems(snap.items || []);
+    setSessions(snap.sessions || []);
+    setBills(snap.bills || []);
+    setPriceHistory(snap.priceHistory || []);
+    setLocalQuotes(snap.localQuotes || []);
+    setEstimateVersions(snap.estimateVersions || []);
+  }, []);
+
+  // Load workspace: IndexedDB instant boot -> merge User's Google Drive JSON -> one-time legacy Firestore check only if empty
+  const loadWorkspace = useCallback(
+    async (u: User | null, guest = false) => {
+      const requestUid = u ? u.uid : GUEST_USER_UID;
+      activeUidRef.current = requestUid;
+      setGlobalError(null);
+
+      const cachedRecord = await loadWorkspaceFromIDB(requestUid);
+      if (activeUidRef.current !== requestUid) return;
+
+      if (cachedRecord?.snapshot) {
+        driveDataFileIdRef.current = cachedRecord.driveDataFileId || '';
+        setDriveLastSyncMs(cachedRecord.lastDriveSyncMs || 0);
+        setPendingDriveSync(Boolean(cachedRecord.pendingDriveSync));
+        applyWorkspaceSnapshot(cachedRecord.snapshot);
+        setDataLoading(false);
+      } else {
+        setDataLoading(true);
+      }
+
+      if (guest || !u) {
+        if (!cachedRecord?.snapshot) {
+          const guestProf = createDefaultGuestProfile();
+          const guestSnap = buildWorkspaceSnapshot({
+            profile: guestProf,
+            lists: [],
+            items: [],
+            sessions: [],
+            bills: [],
+            priceHistory: [],
+            localQuotes: [],
+            estimateVersions: [],
+            purchasesBySession: {},
+          });
+          applyWorkspaceSnapshot(guestSnap);
+          await saveWorkspaceToIDB({
+            uid: GUEST_USER_UID,
+            snapshot: guestSnap,
+            pendingDriveSync: false,
+            lastDriveSyncMs: 0,
+            driveDataFileId: '',
+          });
+        }
+        setDriveConnected(false);
+        setDriveTokenExpired(false);
+        setDataLoading(false);
+        return;
+      }
+
+      try {
+        let currentSnap = cachedRecord?.snapshot || null;
+        let driveSnap: DriveWorkspaceSnapshot | null = null;
+        let driveFileId = cachedRecord?.driveDataFileId || '';
+        let syncedMs = cachedRecord?.lastDriveSyncMs || 0;
+
+        // 1. Check User's Personal Google Drive backup if Drive token is in memory
+        const token = getCachedDriveToken();
+        if (token && navigator.onLine) {
+          try {
+            const folderId = await ensureShoppingHisabFolder(
+              token,
+              currentSnap?.profile?.driveFolderId,
+            );
+            const loadedDrive = await loadWorkspaceSnapshotFromDrive<DriveWorkspaceSnapshot>(
+              token,
+              folderId,
+            );
+            if (activeUidRef.current !== requestUid) return;
+            if (loadedDrive?.snapshot) {
+              driveSnap = loadedDrive.snapshot;
+              driveFileId = loadedDrive.fileId;
+              syncedMs = driveSnap.updatedAtMs || Date.now();
+            }
+          } catch (driveErr) {
+            if (driveErr instanceof DriveAuthError) {
+              setDriveConnected(false);
+              setDriveTokenExpired(true);
+            }
+          }
+        }
+
+        // Merge local IndexedDB + Google Drive snapshot
+        let merged = mergeWorkspaceSnapshots(currentSnap, driveSnap);
+
+        // 2. One-time optional import from legacy Firestore ONLY when both IDB & Drive have no data yet
+        if (!isWorkspaceNonEmpty(merged) && !merged?.profile?.postalCode && navigator.onLine) {
+          const [profRes, listsRes, itemsRes, sessRes, billsRes, phRes, lqRes, estRes] =
+            await Promise.allSettled([
+              getOrCreateUserProfile(u),
+              fetchLists(requestUid),
+              fetchItems(requestUid),
+              fetchSessions(requestUid),
+              fetchBills(requestUid),
+              fetchPriceHistory(requestUid),
+              fetchLocalQuotes(requestUid),
+              fetchEstimateVersions(requestUid),
+            ]);
+          if (activeUidRef.current !== requestUid) return;
+
+          const legacyProf: UserProfile =
+            profRes.status === 'fulfilled'
+              ? profRes.value
+              : {
+                  ownerId: u.uid,
+                  displayName: u.displayName || u.email?.split('@')[0] || 'Household',
+                  email: u.email || '',
+                  photoURL: u.photoURL || '',
+                  currency: 'INR',
+                  preferredUnits: 'metric',
+                  language: 'en',
+                  theme: 'light',
+                  monthlyBudget: 12000,
+                  defaultShop: '',
+                };
+
+          const legacySnap = buildWorkspaceSnapshot({
+            userEmail: u.email || '',
+            profile: legacyProf,
+            lists: listsRes.status === 'fulfilled' ? listsRes.value : [],
+            items: itemsRes.status === 'fulfilled' ? itemsRes.value : [],
+            sessions: sessRes.status === 'fulfilled' ? sessRes.value : [],
+            bills: billsRes.status === 'fulfilled' ? billsRes.value : [],
+            priceHistory: phRes.status === 'fulfilled' ? phRes.value : [],
+            localQuotes: lqRes.status === 'fulfilled' ? lqRes.value : [],
+            estimateVersions: estRes.status === 'fulfilled' ? estRes.value : [],
+            purchasesBySession: {},
+          });
+          merged = mergeWorkspaceSnapshots(merged, legacySnap);
+        }
+
+        if (!merged) {
+          merged = buildWorkspaceSnapshot({
+            userEmail: u.email || '',
+            profile: {
+              ownerId: u.uid,
+              displayName: u.displayName || u.email?.split('@')[0] || 'Household',
+              email: u.email || '',
+              photoURL: u.photoURL || '',
+              currency: 'INR',
+              preferredUnits: 'metric',
+              language: 'en',
+              theme: 'light',
+              monthlyBudget: 12000,
+              defaultShop: '',
+            },
+            lists: [],
+            items: [],
+            sessions: [],
+            bills: [],
+            priceHistory: [],
+            localQuotes: [],
+            estimateVersions: [],
+            purchasesBySession: {},
+          });
+        }
+
+        if (activeUidRef.current !== requestUid) return;
+        driveDataFileIdRef.current = driveFileId;
+        applyWorkspaceSnapshot(merged);
+        setDriveLastSyncMs(syncedMs);
+
+        await saveWorkspaceToIDB({
+          uid: requestUid,
+          snapshot: merged,
+          pendingDriveSync: Boolean(cachedRecord?.pendingDriveSync),
+          lastDriveSyncMs: syncedMs,
+          driveDataFileId: driveFileId,
+        });
+
+        const hasTokenNow = Boolean(getCachedDriveToken());
+        const hasAccount = Boolean(merged.profile?.driveAccountEmail || u.email);
+        setDriveConnected(hasAccount && hasTokenNow);
+        setDriveTokenExpired(Boolean(merged.profile?.driveAccountEmail) && !hasTokenNow);
+
+        // Push initial or pending local data straight to Google Drive if token is ready
+        if (hasTokenNow && navigator.onLine && (!driveSnap || cachedRecord?.pendingDriveSync)) {
+          void flushDriveSyncNow(requestUid, merged);
+        }
+      } finally {
+        if (activeUidRef.current === requestUid) {
+          setDataLoading(false);
+        }
+      }
+    },
+    [applyWorkspaceSnapshot, flushDriveSyncNow],
+  );
+
+  useEffect(() => {
+    if (!authReady) return;
+    if (user) {
+      void loadWorkspace(user, false);
+    } else if (isGuestMode) {
+      void loadWorkspace(null, true);
+    } else {
+      clearWorkspaceState(false);
+    }
+  }, [authReady, user, isGuestMode, loadWorkspace, clearWorkspaceState]);
+
+  // Keep Drive connection status synced with in-memory token expiry
+  useEffect(() => {
+    if (isGuestMode) {
+      setDriveConnected(false);
+      setDriveTokenExpired(false);
+      return;
+    }
+    const hasAccount = Boolean(profile?.driveAccountEmail);
+    const hasToken = Boolean(getCachedDriveToken());
+    if (!hasAccount) {
+      setDriveConnected(false);
+      setDriveTokenExpired(false);
+    } else {
+      setDriveConnected(hasToken);
+      setDriveTokenExpired(!hasToken);
+    }
+  }, [profile?.driveAccountEmail, isGuestMode]);
+
+  const activeSession = useMemo(() => {
+    const openSessions = sessions.filter((s) => s.status !== 'completed');
+    if (selectedSessionId) {
+      const found = openSessions.find((s) => s.id === selectedSessionId);
+      if (found) return found;
+    }
+    return openSessions[0] || null;
+  }, [sessions, selectedSessionId]);
+  const completedSessions = useMemo(
+    () => sessions.filter((s) => s.status === 'completed'),
+    [sessions],
+  );
+  const pendingCount = useMemo(
+    () => items.filter((i) => i.status === 'pending').length,
+    [items],
+  );
+
+  // Enter free offline/local mode with zero login gate
+  const handleContinueLocal = () => {
+    setAuthError(null);
+    setGuestModeSelected(true);
+    setIsGuestMode(true);
+    activeUidRef.current = GUEST_USER_UID;
+  };
+
+  // Sign in with Google & automatically connect personal Google Drive
+  const handleSignIn = async () => {
+    setAuthLoading(true);
+    setAuthError(null);
+    try {
+      const result = await signInWithPopup(auth, googleProvider);
+      const credential = GoogleAuthProvider.credentialFromResult(result);
+      const accessToken = credential?.accessToken || null;
+      if (accessToken && result.user) {
+        const accountEmail = result.user.email || '';
+        setDriveTokenFromCredential(accessToken, accountEmail);
+        setDriveConnected(true);
+        setDriveTokenExpired(false);
+        void (async () => {
+          try {
+            const folderId = await ensureShoppingHisabFolder(accessToken);
+            if (activeUidRef.current === result.user.uid) {
+              const nextProfile: UserProfile = stateRef.current.profile
+                ? { ...stateRef.current.profile, driveFolderId: folderId, driveAccountEmail: accountEmail }
+                : {
+                    ownerId: result.user.uid,
+                    displayName: result.user.displayName || accountEmail.split('@')[0] || 'Household',
+                    email: accountEmail,
+                    photoURL: result.user.photoURL || '',
+                    currency: 'INR',
+                    preferredUnits: 'metric',
+                    language: 'en',
+                    theme: 'light',
+                    monthlyBudget: 12000,
+                    defaultShop: '',
+                    driveFolderId: folderId,
+                    driveAccountEmail: accountEmail,
+                  };
+              commitWorkspaceMutation({ profile: nextProfile });
+              showToast('Signed in & Google Drive sync active');
+            }
+          } catch {
+            // Optional Drive setup failure never blocks sign-in
+          }
+        })();
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Sign-in failed.';
+      setAuthError(
+        msg.includes('popup-closed')
+          ? 'Sign-in cancelled. Tap Continue with Google to try again.'
+          : msg,
+      );
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  // Upgrade free guest data into signed-in Google Drive backup seamlessly
+  const handleUpgradeGuestToGoogle = async () => {
+    setDriveBusy(true);
+    setAuthError(null);
+    setDriveError(null);
+    try {
+      const guestRecord = await loadWorkspaceFromIDB(GUEST_USER_UID);
+      const result = await signInWithPopup(auth, googleProvider);
+      const credential = GoogleAuthProvider.credentialFromResult(result);
+      const accessToken = credential?.accessToken || null;
+      const u = result.user;
+
+      setGuestModeSelected(false);
+      setIsGuestMode(false);
+
+      if (guestRecord?.snapshot && u) {
+        const rebasedGuest: DriveWorkspaceSnapshot = {
+          ...guestRecord.snapshot,
+          userEmail: u.email || '',
+          profile: {
+            ...(guestRecord.snapshot.profile || createDefaultGuestProfile()),
+            ownerId: u.uid,
+            displayName:
+              guestRecord.snapshot.profile?.displayName !== 'Household'
+                ? guestRecord.snapshot.profile?.displayName || u.displayName || 'Household'
+                : u.displayName || 'Household',
+            email: u.email || '',
+            photoURL: u.photoURL || '',
+            driveAccountEmail: u.email || '',
+          },
+          lists: guestRecord.snapshot.lists.map((l) => ({ ...l, ownerId: u.uid })),
+          items: guestRecord.snapshot.items.map((i) => ({ ...i, ownerId: u.uid })),
+          sessions: guestRecord.snapshot.sessions.map((s) => ({ ...s, ownerId: u.uid })),
+          bills: guestRecord.snapshot.bills.map((b) => ({ ...b, ownerId: u.uid })),
+          priceHistory: guestRecord.snapshot.priceHistory.map((p) => ({ ...p, ownerId: u.uid })),
+          localQuotes: guestRecord.snapshot.localQuotes.map((q) => ({ ...q, ownerId: u.uid })),
+          estimateVersions: guestRecord.snapshot.estimateVersions.map((ev) => ({ ...ev, ownerId: u.uid })),
+        };
+        const existingAccount = await loadWorkspaceFromIDB(u.uid);
+        const merged = mergeWorkspaceSnapshots(rebasedGuest, existingAccount?.snapshot || null);
+        if (merged) {
+          await saveWorkspaceToIDB({
+            uid: u.uid,
+            snapshot: merged,
+            pendingDriveSync: true,
+            lastDriveSyncMs: existingAccount?.lastDriveSyncMs || 0,
+            driveDataFileId: existingAccount?.driveDataFileId || '',
+          });
+        }
+        await clearWorkspaceFromIDB(GUEST_USER_UID);
+      }
+
+      if (accessToken && u) {
+        setDriveTokenFromCredential(accessToken, u.email || '');
+        setDriveConnected(true);
+        setDriveTokenExpired(false);
+      }
+      showToast('Connected Google Account & synced local trips');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
+      setDriveError(msg.includes('popup-closed') ? 'Google connection cancelled.' : msg);
+    } finally {
+      setDriveBusy(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    if (isGuestMode && !user) {
+      setGuestModeSelected(false);
+      setIsGuestMode(false);
+      clearWorkspaceState(false);
+      setActiveTab('home');
+      return;
+    }
+    clearWorkspaceState(true);
+    setAuthError(null);
+    await signOut(auth);
+    setActiveTab('home');
+  };
+
+  // Clears current session completely and immediately opens Google account chooser (prompt=select_account)
+  const handleSwitchAccount = async () => {
+    setAuthSwitching(true);
+    setAuthError(null);
+    try {
+      clearWorkspaceState(true);
+      await signOut(auth);
+      setActiveTab('home');
+      googleProvider.setCustomParameters({ prompt: 'select_account' });
+      const result = await signInWithPopup(auth, googleProvider);
+      const credential = GoogleAuthProvider.credentialFromResult(result);
+      const accessToken = credential?.accessToken || null;
+      if (accessToken && result.user) {
+        const accountEmail = result.user.email || '';
+        setDriveTokenFromCredential(accessToken, accountEmail);
+        setDriveConnected(true);
+        setDriveTokenExpired(false);
+        void (async () => {
+          try {
+            const folderId = await ensureShoppingHisabFolder(accessToken);
+            if (activeUidRef.current === result.user.uid && stateRef.current.profile) {
+              commitWorkspaceMutation({
+                profile: {
+                  ...stateRef.current.profile,
+                  driveFolderId: folderId,
+                  driveAccountEmail: accountEmail,
+                },
+              });
+            }
+            showToast(`Switched to ${accountEmail}`);
+          } catch {
+            // Optional Drive setup failure should not block account switch
+          }
+        })();
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Account switch failed.';
+      setAuthError(
+        msg.includes('popup-closed')
+          ? 'Account selection cancelled. Sign in with any approved Google account.'
+          : msg,
+      );
+    } finally {
+      setAuthSwitching(false);
+    }
+  };
+
+  // Google Drive personal backup & sync actions (access token stays strictly in memory)
+  const handleConnectDrive = async () => {
+    if (!user) return;
+    setDriveBusy(true);
+    setDriveError(null);
+    try {
+      const { accessToken, email } = await connectGoogleDrive();
+      const folderId = await ensureShoppingHisabFolder(accessToken, profile?.driveFolderId);
+      const accountEmail = email || user.email || '';
+      const nextProfile: UserProfile | null = stateRef.current.profile
+        ? { ...stateRef.current.profile, driveFolderId: folderId, driveAccountEmail: accountEmail }
+        : null;
+
+      // Check for existing Drive snapshot and merge cleanly so nothing gets overwritten
+      let mergedSnap: DriveWorkspaceSnapshot | undefined;
+      try {
+        const existingDrive = await loadWorkspaceSnapshotFromDrive<DriveWorkspaceSnapshot>(
+          accessToken,
+          folderId,
+        );
+        const currentLocal = buildWorkspaceSnapshot({
+          userEmail: accountEmail,
+          profile: nextProfile,
+          lists: stateRef.current.lists,
+          items: stateRef.current.items,
+          sessions: stateRef.current.sessions,
+          bills: stateRef.current.bills,
+          priceHistory: stateRef.current.priceHistory,
+          localQuotes: stateRef.current.localQuotes,
+          estimateVersions: stateRef.current.estimateVersions,
+          purchasesBySession: purchasesBySessionRef.current,
+        });
+        if (existingDrive?.snapshot) {
+          driveDataFileIdRef.current = existingDrive.fileId;
+          const combined = mergeWorkspaceSnapshots(currentLocal, existingDrive.snapshot);
+          if (combined) {
+            mergedSnap = { ...combined, profile: nextProfile || combined.profile };
+            applyWorkspaceSnapshot(mergedSnap);
+          }
+        } else {
+          mergedSnap = currentLocal;
+        }
+      } catch {
+        // Non-fatal; push current workspace next
+      }
+
+      if (mergedSnap) {
+        commitWorkspaceMutation({ profile: mergedSnap.profile });
+      } else if (nextProfile) {
+        commitWorkspaceMutation({ profile: nextProfile });
+      }
+      setDriveConnected(true);
+      setDriveTokenExpired(false);
+      await flushDriveSyncNow(user.uid, mergedSnap);
+      showToast('Google Drive connected & synced');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not connect Google Drive.';
+      setDriveError(
+        msg.includes('popup-closed')
+          ? 'Google Drive connection cancelled.'
+          : msg,
+      );
+    } finally {
+      setDriveBusy(false);
+    }
+  };
+
+  const handleDisconnectDrive = async () => {
+    if (!user) return;
+    setDriveBusy(true);
+    setDriveError(null);
+    try {
+      clearDriveToken();
+      if (stateRef.current.profile) {
+        commitWorkspaceMutation({
+          profile: { ...stateRef.current.profile, driveFolderId: '', driveAccountEmail: '' },
+        });
+      }
+      setDriveConnected(false);
+      setDriveTokenExpired(false);
+      setPendingDriveSync(false);
+      showToast('Google Drive disconnected');
+    } catch (err) {
+      setDriveError(err instanceof Error ? err.message : 'Could not disconnect Google Drive.');
+    } finally {
+      setDriveBusy(false);
+    }
+  };
+
+  const handleSyncDriveNow = async () => {
+    if (!activeUid || activeUid === GUEST_USER_UID) return;
+    const ok = await flushDriveSyncNow(activeUid);
+    if (ok) {
+      showToast('Synced backup to Google Drive');
+    } else {
+      showToast('Reconnect Google Drive to upload your latest backup');
+    }
+  };
+
+  const handleRestoreFromDrive = async () => {
+    if (!user) return;
+    const token = getCachedDriveToken();
+    if (!token) {
+      showToast('Reconnect Google Drive first to restore');
+      return;
+    }
+    setDriveSyncBusy(true);
+    setDriveError(null);
+    try {
+      const folderId = await ensureShoppingHisabFolder(token, profile?.driveFolderId);
+      const res = await loadWorkspaceSnapshotFromDrive<DriveWorkspaceSnapshot>(token, folderId);
+      if (!res?.snapshot) {
+        showToast('No backup file found in Google Drive yet');
+        return;
+      }
+      driveDataFileIdRef.current = res.fileId;
+      const localSnap = buildWorkspaceSnapshot({
+        userEmail: user.email || '',
+        profile: stateRef.current.profile,
+        lists: stateRef.current.lists,
+        items: stateRef.current.items,
+        sessions: stateRef.current.sessions,
+        bills: stateRef.current.bills,
+        priceHistory: stateRef.current.priceHistory,
+        localQuotes: stateRef.current.localQuotes,
+        estimateVersions: stateRef.current.estimateVersions,
+        purchasesBySession: purchasesBySessionRef.current,
+      });
+      const merged = mergeWorkspaceSnapshots(res.snapshot, localSnap) || res.snapshot;
+      applyWorkspaceSnapshot(merged);
+      const now = Date.now();
+      setDriveLastSyncMs(now);
+      setPendingDriveSync(false);
+      await saveWorkspaceToIDB({
+        uid: user.uid,
+        snapshot: merged,
+        pendingDriveSync: false,
+        lastDriveSyncMs: now,
+        driveDataFileId: res.fileId,
+      });
+      showToast('Restored & merged data from Google Drive');
+    } catch (err) {
+      setDriveError(err instanceof Error ? err.message : 'Restore failed.');
+    } finally {
+      setDriveSyncBusy(false);
+    }
+  };
+
+  const handleUploadToDrive = async (params: {
+    blob: Blob;
+    fileName: string;
+    mimeType: string;
+    sha256Hash: string;
+  }) => {
+    const token = getCachedDriveToken();
+    if (!token) {
+      setDriveConnected(false);
+      setDriveTokenExpired(Boolean(profile?.driveAccountEmail));
+      throw new DriveAuthError(
+        profile?.driveAccountEmail ? 'DRIVE_AUTH_EXPIRED' : 'DRIVE_DISCONNECTED',
+        'Reconnect Google Drive in Profile to back up this receipt.',
+      );
+    }
+    try {
+      const folderId = await ensureShoppingHisabFolder(token, profile?.driveFolderId);
+      if (activeUid && folderId !== profile?.driveFolderId && stateRef.current.profile) {
+        commitWorkspaceMutation({
+          profile: { ...stateRef.current.profile, driveFolderId: folderId },
+        });
+      }
+      const res = await uploadReceiptToDrive({
+        accessToken: token,
+        folderId,
+        blob: params.blob,
+        fileName: params.fileName,
+        mimeType: params.mimeType,
+        sha256Hash: params.sha256Hash,
+      });
+      return { ...res, folderId };
+    } catch (err) {
+      if (err instanceof DriveAuthError) {
+        setDriveConnected(false);
+        setDriveTokenExpired(true);
+      }
+      throw err;
+    }
+  };
+
+  const handleFetchDriveReceipt = async (fileId: string): Promise<string> => {
+    const token = getCachedDriveToken();
+    if (!token) {
+      setDriveConnected(false);
+      setDriveTokenExpired(Boolean(profile?.driveAccountEmail));
+      throw new DriveAuthError(
+        profile?.driveAccountEmail ? 'DRIVE_AUTH_EXPIRED' : 'DRIVE_DISCONNECTED',
+        'Reconnect Google Drive in Profile to view this backed-up receipt.',
+      );
+    }
+    try {
+      return await fetchDriveReceiptObjectUrl(token, fileId);
+    } catch (err) {
+      if (err instanceof DriveAuthError) {
+        setDriveConnected(false);
+        setDriveTokenExpired(true);
+      }
+      throw err;
+    }
+  };
+
+  // List & Item actions (offline-first IndexedDB + personal Drive sync)
+  const handleCreateList = async (name: string, category?: string, notes?: string) => {
+    if (!activeUid) throw new Error('Not signed in');
+    const now = Date.now();
+    const created: ShoppingList = {
+      id: createLocalEntityId('list'),
+      ownerId: activeUid,
+      name: name.trim().slice(0, 80) || 'Shopping List',
+      category: (category || 'Grocery & Staples').trim().slice(0, 60),
+      notes: (notes || '').trim().slice(0, 300),
+      sortOrder: stateRef.current.lists.length + 1,
+      createdAt: now,
+      updatedAt: now,
+    };
+    commitWorkspaceMutation({ lists: [...stateRef.current.lists, created] });
+    showToast(`Created “${created.name}”`);
+    return created;
+  };
+
+  const handleRenameList = async (listId: string, name: string) => {
+    if (!activeUid) return;
+    const now = Date.now();
+    commitWorkspaceMutation({
+      lists: stateRef.current.lists.map((l) =>
+        l.id === listId ? { ...l, name: name.trim().slice(0, 80) || l.name, updatedAt: now } : l,
+      ),
+    });
+  };
+
+  const handleDeleteList = async (listId: string) => {
+    if (!activeUid) return;
+    const now = Date.now();
+    const nextLists = stateRef.current.lists.filter((l) => l.id !== listId);
+    const nextItems = stateRef.current.items.filter((i) => i.listId !== listId);
+    const nextSessions = stateRef.current.sessions.map((s) =>
+      s.status !== 'completed' && (s.selectedListIds || []).includes(listId)
+        ? {
+            ...s,
+            selectedListIds: s.selectedListIds.filter((id) => id !== listId),
+            updatedAt: now,
+          }
+        : s,
+    );
+    commitWorkspaceMutation({ lists: nextLists, items: nextItems, sessions: nextSessions });
+    showToast('List deleted');
+  };
+
+  const resolveValidListId = async (
+    preferredIds: string[],
+    sessionToHeal?: ShoppingSession | null,
+  ): Promise<string> => {
+    if (!activeUid) throw new Error('Not signed in');
+    const currentLists = stateRef.current.lists;
+    const validSet = new Set(currentLists.map((l) => l.id));
+    const uniqueCandidates = Array.from(new Set(preferredIds.filter(Boolean)));
+    const found = uniqueCandidates.find((id) => validSet.has(id));
+
+    if (found) return found;
+    if (currentLists.length > 0) {
+      const fallbackId = currentLists[0].id;
+      if (sessionToHeal && sessionToHeal.status !== 'completed') {
+        const cleaned = (sessionToHeal.selectedListIds || []).filter((id) => validSet.has(id));
+        const nextSelected = cleaned.length > 0 ? cleaned : [fallbackId];
+        commitWorkspaceMutation({
+          sessions: stateRef.current.sessions.map((s) =>
+            s.id === sessionToHeal.id ? { ...s, selectedListIds: nextSelected, updatedAt: Date.now() } : s,
+          ),
+        });
+      }
+      return fallbackId;
+    }
+
+    const now = Date.now();
+    const createdList: ShoppingList = {
+      id: createLocalEntityId('list'),
+      ownerId: activeUid,
+      name: 'General Grocery',
+      category: 'Grocery & Staples',
+      notes: 'Auto-created for shopping items',
+      sortOrder: 1,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const nextSessions =
+      sessionToHeal && sessionToHeal.status !== 'completed'
+        ? stateRef.current.sessions.map((s) =>
+            s.id === sessionToHeal.id ? { ...s, selectedListIds: [createdList.id], updatedAt: now } : s,
+          )
+        : stateRef.current.sessions;
+    commitWorkspaceMutation({ lists: [createdList], sessions: nextSessions });
+    return createdList.id;
+  };
+
+  const handleClearList = async (listId: string) => {
+    if (!activeUid) return;
+    const count = stateRef.current.items.filter((i) => i.listId === listId).length;
+    if (count === 0) return;
+    commitWorkspaceMutation({
+      items: stateRef.current.items.filter((i) => i.listId !== listId),
+    });
+    showToast(`Cleared ${count} item${count === 1 ? '' : 's'}`);
+  };
+
+  const withEstimateOutdatedIfNeeded = (
+    curSessions: ShoppingSession[],
+    listId?: string,
+  ): ShoppingSession[] => {
+    if (!activeSession) return curSessions;
+    if (!activeSession.estimateReviewed && !activeSession.estimateSkipped) return curSessions;
+    if (activeSession.estimateOutdated) return curSessions;
+    if (listId && activeSession.selectedListIds.length > 0 && !activeSession.selectedListIds.includes(listId)) {
+      return curSessions;
+    }
+    const now = Date.now();
+    return curSessions.map((s) =>
+      s.id === activeSession.id ? { ...s, estimateOutdated: true, updatedAt: now } : s,
+    );
+  };
+
+  const handleAddItem = async (input: {
+    listId: string;
+    name: string;
+    quantity: number;
+    unit: string;
+    brand?: string;
+    category: string;
+    notes?: string;
+    estimatedUnitPrice?: number;
+    initialPurchase?: {
+      status: ItemStatus;
+      actualQuantity: number;
+      actualUnitPrice: number;
+      actualTotal: number;
+      shopName: string;
+      sessionId: string;
+    };
+  }) => {
+    if (!activeUid) return;
+    const { initialPurchase, ...itemInput } = input;
+    const targetListId = await resolveValidListId(
+      [itemInput.listId, ...(activeSession?.selectedListIds || []), ...stateRef.current.lists.map((l) => l.id)],
+      activeSession,
+    );
+    const now = Date.now();
+    const qty = Math.max(0, Number(itemInput.quantity) || 0);
+    const estUnit = Math.max(0, Number(itemInput.estimatedUnitPrice ?? 0) || 0);
+    const created: ShoppingItem = {
+      id: createLocalEntityId('item'),
+      ownerId: activeUid,
+      listId: targetListId,
+      name: itemInput.name.trim().slice(0, 100) || 'Item',
+      quantity: qty,
+      unit: (itemInput.unit ?? '').trim().slice(0, 32),
+      brand: (itemInput.brand || '').trim().slice(0, 80),
+      category: (itemInput.category || 'Grocery & Staples').trim().slice(0, 60),
+      notes: (itemInput.notes || '').trim().slice(0, 300),
+      status: initialPurchase?.status || 'pending',
+      excludedFromEstimate: Boolean(initialPurchase),
+      priceUnavailable: false,
+      estimatedUnitPrice: estUnit,
+      estimatedTotal: Number((qty * estUnit).toFixed(2)),
+      priceSource: estUnit > 0 ? 'user' : 'none',
+      priceConfidence: estUnit > 0 ? 'high' : 'none',
+      actualQuantity: initialPurchase ? Math.max(0, Number(initialPurchase.actualQuantity) || 0) : 0,
+      actualUnitPrice: initialPurchase ? Math.max(0, Number(initialPurchase.actualUnitPrice) || 0) : 0,
+      actualTotal: initialPurchase ? Math.max(0, Number(initialPurchase.actualTotal) || 0) : 0,
+      shopName: initialPurchase ? initialPurchase.shopName.trim().slice(0, 100) : '',
+      substituteName: '',
+      sessionId: initialPurchase?.sessionId || '',
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const nextItems = [...stateRef.current.items, created];
+    const nextSessions = initialPurchase
+      ? stateRef.current.sessions
+      : withEstimateOutdatedIfNeeded(stateRef.current.sessions, targetListId);
+    commitWorkspaceMutation({ items: nextItems, sessions: nextSessions });
+    if (initialPurchase) {
+      showToast(`Added extra item “${created.name}”`);
+    }
+  };
+
+  const handleSaveBatchItems = async (
+    listId: string,
+    drafts: Array<{
+      name: string;
+      quantity: number;
+      unit: string;
+      brand?: string;
+      category: string;
+      notes?: string;
+    }>,
+  ) => {
+    if (!activeUid) return;
+    const targetListId = await resolveValidListId(
+      [listId, ...(activeSession?.selectedListIds || []), ...stateRef.current.lists.map((l) => l.id)],
+      activeSession,
+    );
+    const now = Date.now();
+    const created: ShoppingItem[] = drafts.slice(0, 100).map((d) => ({
+      id: createLocalEntityId('item'),
+      ownerId: activeUid,
+      listId: targetListId,
+      name: d.name.trim().slice(0, 100) || 'Item',
+      quantity: Math.max(0, Number(d.quantity) || 0),
+      unit: (d.unit ?? '').trim().slice(0, 32),
+      brand: (d.brand || '').trim().slice(0, 80),
+      category: (d.category || 'Grocery & Staples').trim().slice(0, 60),
+      notes: (d.notes || '').trim().slice(0, 300),
+      status: 'pending',
+      excludedFromEstimate: false,
+      priceUnavailable: false,
+      estimatedUnitPrice: 0,
+      estimatedTotal: 0,
+      priceSource: 'none',
+      priceConfidence: 'none',
+      actualQuantity: 0,
+      actualUnitPrice: 0,
+      actualTotal: 0,
+      shopName: '',
+      substituteName: '',
+      sessionId: '',
+      createdAt: now,
+      updatedAt: now,
+    }));
+    const nextSessions = withEstimateOutdatedIfNeeded(stateRef.current.sessions, targetListId);
+    commitWorkspaceMutation({
+      items: [...stateRef.current.items, ...created],
+      sessions: nextSessions,
+    });
+    showToast(`Saved ${created.length} item${created.length === 1 ? '' : 's'}`);
+  };
+
+  const handleUpdateItemDetails = async (
+    itemId: string,
+    patch: Partial<
+      Pick<ShoppingItem, 'name' | 'quantity' | 'unit' | 'brand' | 'category' | 'notes' | 'listId' | 'excludedFromEstimate'>
+    >,
+  ) => {
+    if (!activeUid) return;
+    const now = Date.now();
+    const current = stateRef.current.items.find((i) => i.id === itemId);
+    const nextItems = stateRef.current.items.map((i) => {
+      if (i.id !== itemId) return i;
+      const nextEstTotal =
+        patch.quantity !== undefined && i.estimatedUnitPrice > 0
+          ? Number((patch.quantity * i.estimatedUnitPrice).toFixed(2))
+          : i.estimatedTotal;
+      return { ...i, ...patch, estimatedTotal: nextEstTotal, updatedAt: now };
+    });
+    const shouldOutdate =
+      patch.name !== undefined ||
+      patch.quantity !== undefined ||
+      patch.unit !== undefined ||
+      patch.excludedFromEstimate !== undefined;
+    const nextSessions = shouldOutdate
+      ? withEstimateOutdatedIfNeeded(stateRef.current.sessions, current?.listId)
+      : stateRef.current.sessions;
+    commitWorkspaceMutation({ items: nextItems, sessions: nextSessions });
+  };
+
+  const handleUpdateItemEstimate = async (
+    itemId: string,
+    patch: {
+      estimatedUnitPrice: number;
+      estimatedTotal: number;
+      priceSource: ShoppingItem['priceSource'];
+      priceConfidence: ShoppingItem['priceConfidence'];
+      excludedFromEstimate?: boolean;
+      priceUnavailable?: boolean;
+    },
+  ) => {
+    if (!activeUid) return;
+    const now = Date.now();
+    commitWorkspaceMutation({
+      items: stateRef.current.items.map((i) => (i.id === itemId ? { ...i, ...patch, updatedAt: now } : i)),
+    });
+  };
+
+  const handleUpdateItemPurchase = async (
+    itemId: string,
+    patch: {
+      status: ItemStatus;
+      actualQuantity: number;
+      actualUnitPrice: number;
+      actualTotal: number;
+      shopName: string;
+      substituteName?: string;
+      notes?: string;
+      sessionId?: string;
+    },
+  ) => {
+    if (!activeUid) return;
+    const now = Date.now();
+    commitWorkspaceMutation({
+      items: stateRef.current.items.map((i) => (i.id === itemId ? { ...i, ...patch, updatedAt: now } : i)),
+    });
+  };
+
+  const handleDeleteItem = async (itemId: string) => {
+    if (!activeUid) return;
+    const target = stateRef.current.items.find((i) => i.id === itemId);
+    const nextItems = stateRef.current.items.filter((i) => i.id !== itemId);
+    const nextSessions = withEstimateOutdatedIfNeeded(stateRef.current.sessions, target?.listId);
+    commitWorkspaceMutation({ items: nextItems, sessions: nextSessions });
+  };
+
+  // Session actions
+  const handleStartOrUpdateSession = async (patch: {
+    title?: string;
+    tripDate?: string;
+    notes?: string;
+    stage?: number;
+    status?: ShoppingSession['status'];
+    selectedListIds?: string[];
+    estimatedTotal?: number;
+    estimateReviewed?: boolean;
+    estimateSkipped?: boolean;
+    estimateOutdated?: boolean;
+    estimateItemsSignature?: string;
+  }): Promise<ShoppingSession> => {
+    if (!activeUid) throw new Error('Not signed in');
+    const now = Date.now();
+    if (activeSession) {
+      const updated = { ...activeSession, ...patch, updatedAt: now };
+      commitWorkspaceMutation({
+        sessions: stateRef.current.sessions.map((s) => (s.id === activeSession.id ? updated : s)),
+      });
+      return updated;
+    }
+    const created: ShoppingSession = {
+      id: createLocalEntityId('trip'),
+      ownerId: activeUid,
+      title: (patch.title || `Shopping — ${todayISO()}`).slice(0, 100),
+      status: (patch.status && patch.status !== 'completed' ? patch.status : patch.stage && patch.stage > 1 ? 'estimating' : 'planning'),
+      stage: patch.stage ? Math.min(4, Math.max(1, patch.stage)) : 1,
+      selectedListIds: patch.selectedListIds || stateRef.current.lists.map((l) => l.id),
+      shopNames: [],
+      estimatedTotal: patch.estimatedTotal ?? 0,
+      calculatedActualTotal: 0,
+      finalActualTotal: 0,
+      finalAdjustmentNote: '',
+      purchasedCount: 0,
+      pendingCount: 0,
+      billCount: 0,
+      unverifiedBillCount: 0,
+      savingsOrOverspend: 0,
+      notes: (patch.notes || '').slice(0, 400),
+      completedAtMs: 0,
+      tripDate: patch.tripDate || todayISO(),
+      estimateReviewed: patch.estimateReviewed,
+      estimateSkipped: patch.estimateSkipped,
+      estimateOutdated: patch.estimateOutdated,
+      estimateItemsSignature: patch.estimateItemsSignature,
+      createdAt: now,
+      updatedAt: now,
+    };
+    commitWorkspaceMutation({ sessions: [created, ...stateRef.current.sessions] });
+    return created;
+  };
+
+  const handleCreateNewTrip = async (input: {
+    title: string;
+    tripDate: string;
+    notes?: string;
+    selectedListIds: string[];
+  }): Promise<ShoppingSession> => {
+    if (!activeUid) throw new Error('Not signed in');
+    const now = Date.now();
+    const created: ShoppingSession = {
+      id: createLocalEntityId('trip'),
+      ownerId: activeUid,
+      title: input.title.trim().slice(0, 100) || 'Grocery Trip',
+      status: 'planning',
+      stage: 1,
+      selectedListIds: input.selectedListIds,
+      shopNames: [],
+      estimatedTotal: 0,
+      calculatedActualTotal: 0,
+      finalActualTotal: 0,
+      finalAdjustmentNote: '',
+      purchasedCount: 0,
+      pendingCount: 0,
+      billCount: 0,
+      unverifiedBillCount: 0,
+      savingsOrOverspend: 0,
+      notes: (input.notes || '').trim().slice(0, 400),
+      completedAtMs: 0,
+      tripDate: input.tripDate || todayISO(),
+      createdAt: now,
+      updatedAt: now,
+    };
+    commitWorkspaceMutation({ sessions: [created, ...stateRef.current.sessions] });
+    setSelectedSessionId(created.id);
+    showToast(`Started “${created.title}”`);
+    return created;
+  };
+
+  const handleDeleteEmptySession = async (sessionId: string) => {
+    if (!activeUid) return;
+    const hasBills = stateRef.current.bills.some((b) => b.sessionId === sessionId);
+    if (hasBills) {
+      showToast('Remove attached bills before deleting this trip');
+      return;
+    }
+    commitWorkspaceMutation({
+      sessions: stateRef.current.sessions.filter((s) => s.id !== sessionId),
+    });
+    if (selectedSessionId === sessionId) {
+      setSelectedSessionId('');
+    }
+    showToast('Empty trip removed');
+  };
+
+  const handleAddLocalQuote = async (input: {
+    itemName: string;
+    quantity: number;
+    unit: string;
+    priceTotal: number;
+    shopName: string;
+    locality?: string;
+    sourceUrl?: string;
+    checkedDate?: string;
+  }) => {
+    if (!activeUid) return;
+    const now = Date.now();
+    const qty = Math.max(0.001, Number(input.quantity) || 1);
+    const priceTotal = Math.max(0, Number(input.priceTotal) || 0);
+    const norm = normalizePrice(priceTotal, qty, input.unit || 'piece');
+    const created: LocalQuote = {
+      id: createLocalEntityId('quote'),
+      ownerId: activeUid,
+      itemKey: makeItemKey(input.itemName),
+      itemName: input.itemName.trim().slice(0, 100) || 'Item',
+      quantity: qty,
+      unit: (input.unit || 'piece').trim().slice(0, 32),
+      baseUnit: norm.baseUnit,
+      priceTotal,
+      pricePerBaseUnit: norm.pricePerBaseUnit,
+      shopName: input.shopName.trim().slice(0, 100) || 'Local Shop',
+      locality: (input.locality || '').trim().slice(0, 120),
+      sourceUrl: (input.sourceUrl || '').trim().slice(0, 500),
+      checkedDate: (input.checkedDate || todayISO()).trim().slice(0, 32),
+      createdAt: now,
+    };
+    commitWorkspaceMutation({ localQuotes: [created, ...stateRef.current.localQuotes] });
+    showToast(`Saved quote from ${created.shopName}`);
+  };
+
+  const handleDeleteLocalQuote = async (quoteId: string) => {
+    if (!activeUid) return;
+    commitWorkspaceMutation({
+      localQuotes: stateRef.current.localQuotes.filter((q) => q.id !== quoteId),
+    });
+    showToast('Local quote removed');
+  };
+
+  const handleSaveEstimateVersion = async (input: {
+    sessionId: string;
+    label: string;
+    totalEstimated: number;
+    itemCount: number;
+    sourceSummary: string;
+  }) => {
+    if (!activeUid) return;
+    const created: EstimateVersion = {
+      id: createLocalEntityId('est'),
+      ownerId: activeUid,
+      sessionId: input.sessionId,
+      label: input.label.trim().slice(0, 100) || 'Estimate snapshot',
+      totalEstimated: Math.max(0, Number(input.totalEstimated) || 0),
+      itemCount: Math.max(0, Math.floor(Number(input.itemCount) || 0)),
+      sourceSummary: input.sourceSummary.trim().slice(0, 240),
+      createdAt: Date.now(),
+    };
+    commitWorkspaceMutation({
+      estimateVersions: [created, ...stateRef.current.estimateVersions],
+    });
+    showToast(`Saved estimate snapshot “${created.label}”`);
+  };
+
+  const handleLoadPurchases = async (sessionId: string): Promise<ActualPurchase[]> => {
+    const cached = purchasesBySessionRef.current[sessionId];
+    if (cached) return cached;
+    if (user && navigator.onLine) {
+      try {
+        const fetched = await fetchSessionPurchases(user.uid, sessionId);
+        if (fetched.length > 0) {
+          purchasesBySessionRef.current = {
+            ...purchasesBySessionRef.current,
+            [sessionId]: fetched,
+          };
+        }
+        return fetched;
+      } catch {
+        return [];
+      }
+    }
+    return [];
+  };
+
+  const handleLogAudit = async (_kind: string, _summary: string) => {
+    // Audit metadata stays private in local/Drive state without burning central Firestore quota
+  };
+
+  const handleCompleteTrip = async (opts: {
+    session: ShoppingSession;
+    tripItems: ShoppingItem[];
+    finalActualTotal: number;
+    finalAdjustmentNote: string;
+    billCount: number;
+    unverifiedBillCount: number;
+    sessionBills: Bill[];
+  }): Promise<ShoppingSession> => {
+    if (!activeUid) throw new Error('Not signed in');
+    const { completedSession, purchases, newPriceHistory, resetItemIds } = computeCompletedTripLocal(
+      activeUid,
+      opts.session,
+      opts.tripItems,
+      {
+        finalActualTotal: opts.finalActualTotal,
+        finalAdjustmentNote: opts.finalAdjustmentNote,
+        billCount: opts.billCount,
+        unverifiedBillCount: opts.unverifiedBillCount,
+        sessionBills: opts.sessionBills,
+        resetPurchasedItems: true,
+      },
+    );
+
+    const resetSet = new Set(resetItemIds);
+    const now = Date.now();
+    const nextItems = stateRef.current.items.map((it) =>
+      resetSet.has(it.id)
+        ? {
+            ...it,
+            status: 'pending' as ItemStatus,
+            actualQuantity: 0,
+            actualUnitPrice: 0,
+            actualTotal: 0,
+            shopName: '',
+            substituteName: '',
+            sessionId: '',
+            updatedAt: now,
+          }
+        : it,
+    );
+    const nextSessions = stateRef.current.sessions.map((s) =>
+      s.id === completedSession.id ? completedSession : s,
+    );
+    const nextPurchasesMap = {
+      ...purchasesBySessionRef.current,
+      [completedSession.id]: purchases,
+    };
+    const existingPhIds = new Set(stateRef.current.priceHistory.map((p) => p.id));
+    const nextPriceHistory = [
+      ...newPriceHistory,
+      ...stateRef.current.priceHistory.filter((p) => !existingPhIds.has(p.id) || !newPriceHistory.some((n) => n.id === p.id)),
+    ];
+
+    commitWorkspaceMutation({
+      items: nextItems,
+      sessions: nextSessions,
+      priceHistory: nextPriceHistory,
+      purchasesBySession: nextPurchasesMap,
+    });
+    setSelectedSessionId('');
+    showToast('Trip completed and saved');
+    return completedSession;
+  };
+
+  // Bills actions
+  const handleSaveBill = async (payload: SaveBillPayload): Promise<string> => {
+    if (!activeUid) throw new Error('Not signed in');
+    const now = Date.now();
+    const billId = makeSafeId('bill');
+    const receiptId = payload.receiptFile ? makeSafeId('rcpt') : '';
+    const itemsSum = Number(
+      payload.lineItems.reduce((sum, li) => sum + Math.max(0, Number(li.totalPrice) || 0), 0).toFixed(2),
+    );
+    const isExcludedStatus =
+      payload.status === 'duplicate' || payload.status === 'void' || payload.status === 'excluded';
+    const includedInActual =
+      payload.includedInActual !== undefined ? Boolean(payload.includedInActual && !isExcludedStatus) : !isExcludedStatus;
+
+    const bill: Bill = {
+      id: billId,
+      ownerId: activeUid,
+      sessionId: payload.sessionId,
+      shopName: payload.shopName.trim().slice(0, 120),
+      receiptNumber: (payload.receiptNumber || '').trim().slice(0, 80),
+      purchaseDate: payload.purchaseDate || todayISO(),
+      subtotal: Math.max(0, Number(payload.subtotal) || 0),
+      tax: Math.max(0, Number(payload.tax) || 0),
+      discount: Math.max(0, Number(payload.discount) || 0),
+      otherCharges: Math.max(0, Number(payload.otherCharges ?? 0) || 0),
+      roundOff: Number(payload.roundOff ?? 0) || 0,
+      adjustments: Number(payload.adjustments ?? 0) || 0,
+      taxInclusive: Boolean(payload.taxInclusive),
+      totalAmount: Math.max(0, Number(payload.totalAmount) || 0),
+      itemsSum,
+      status: payload.status,
+      includedInActual,
+      duplicateOfBillId: payload.duplicateOfBillId || '',
+      driveFileId: payload.driveFileId || '',
+      driveWebViewLink: payload.driveWebViewLink || '',
+      imageHash: payload.imageHash,
+      receiptId,
+      lineItems: payload.lineItems.slice(0, 120),
+      notes: payload.notes.trim().slice(0, 300),
+      discrepancyFlag: Boolean(payload.discrepancyFlag),
+      mathStatus: payload.mathStatus,
+      mathDifference: payload.mathDifference,
+      ocrSnapshotJson: payload.ocrSnapshotJson,
+      verificationHistory: payload.verificationHistory,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    let nextItems = stateRef.current.items;
+    let applied = 0;
+
+    if (!payload.openCrossCheckAfterSave && payload.applyMatches) {
+      const updatesById = new Map<string, Partial<ShoppingItem>>();
+      for (const li of payload.lineItems) {
+        if (!li.matchedItemId) continue;
+        const target = nextItems.find((i) => i.id === li.matchedItemId);
+        if (!target) continue;
+        const qty = li.quantity > 0 ? li.quantity : target.quantity;
+        const total = li.totalPrice > 0 ? li.totalPrice : li.unitPrice * qty;
+        const unitPrice = qty > 0 ? Number((total / qty).toFixed(2)) : total;
+        updatesById.set(target.id, {
+          status: 'purchased',
+          actualQuantity: qty,
+          actualUnitPrice: unitPrice,
+          actualTotal: Number(total.toFixed(2)),
+          shopName: payload.shopName,
+          sessionId: payload.sessionId,
+          updatedAt: now,
+        });
+        applied += 1;
+      }
+      if (updatesById.size > 0) {
+        nextItems = nextItems.map((i) => (updatesById.has(i.id) ? { ...i, ...updatesById.get(i.id)! } : i));
+      }
+    }
+
+    commitWorkspaceMutation({
+      bills: [bill, ...stateRef.current.bills],
+      items: nextItems,
+    });
+
+    if (payload.openCrossCheckAfterSave) {
+      setCrossCheckQueue((prev) => [...prev, bill]);
+      showToast(payload.driveFileId ? 'Bill saved & backed up to Drive — cross-check next' : 'Bill saved — ready to cross-check items');
+      return receiptId;
+    }
+
+    if (applied > 0) {
+      showToast(`Bill saved & synced ${applied} shopping item${applied === 1 ? '' : 's'}`);
+      return receiptId;
+    }
+    showToast(payload.driveFileId ? 'Bill saved & backed up to Drive' : 'Bill saved');
+    return receiptId;
+  };
+
+  const handleUpdateExistingBill = async (
+    bill: Bill,
+    patch: Partial<Bill>,
+    applyMatches = false,
+  ) => {
+    if (!activeUid) return;
+    const updatedBill: Bill = { ...bill, ...patch, updatedAt: Date.now() };
+    commitWorkspaceMutation({
+      bills: stateRef.current.bills.map((b) => (b.id === bill.id ? updatedBill : b)),
+    });
+
+    if (applyMatches && updatedBill.lineItems && updatedBill.lineItems.length > 0 && !isBillExcluded(updatedBill)) {
+      setCrossCheckBill(updatedBill);
+      showToast(
+        patch.status === 'verified'
+          ? 'Bill verified — review item cross-check'
+          : 'Bill updated — review item cross-check',
+      );
+      return;
+    }
+    showToast(
+      patch.status === 'verified'
+        ? 'Bill verified — Total OK'
+        : 'Bill updated',
+    );
+  };
+
+  const handleApplyBillCrossCheck = async (params: {
+    bill: Bill;
+    decisions: CrossCheckDecision[];
+    summary: ReturnType<typeof buildBillCrossCheck>;
+  }) => {
+    if (!activeUid) return;
+    const { bill, decisions } = params;
+    const now = Date.now();
+    const nextLineItems = (bill.lineItems || []).map((li) => ({ ...li }));
+    const currentItems = stateRef.current.items;
+
+    const billSession = stateRef.current.sessions.find((s) => s.id === bill.sessionId);
+    const needsExtraList = decisions.some((d) => d.action === 'add_extra');
+    const defaultListId = needsExtraList
+      ? await resolveValidListId(
+          [...(billSession?.selectedListIds || []), ...stateRef.current.lists.map((l) => l.id)],
+          billSession,
+        )
+      : '';
+
+    const otherBills = stateRef.current.bills.filter(
+      (b) => b.sessionId === bill.sessionId && b.id !== bill.id && !isBillExcluded(b),
+    );
+    const priorByItem = new Map<string, { qty: number; total: number; shops: Set<string> }>();
+    for (const ob of otherBills) {
+      for (const li of ob.lineItems || []) {
+        if (!li.matchedItemId) continue;
+        const target = currentItems.find((i) => i.id === li.matchedItemId);
+        if (!target) continue;
+        const conv = convertQuantityBetweenUnits(Number(li.quantity) || 0, li.unit || 'piece', target.unit || 'piece');
+        const cur = priorByItem.get(target.id) || { qty: 0, total: 0, shops: new Set<string>() };
+        cur.qty += conv !== null ? conv : Number(li.quantity) || 0;
+        cur.total += Number(li.totalPrice) || 0;
+        if (ob.shopName) cur.shops.add(ob.shopName);
+        priorByItem.set(target.id, cur);
+      }
+    }
+
+    const aggByItem = new Map<
+      string,
+      {
+        qty: number;
+        total: number;
+        hasPartial: boolean;
+        overrideQty?: number;
+        overrideTotal?: number;
+        shops: Set<string>;
+      }
+    >();
+    const newExtraItems: ShoppingItem[] = [];
+    let addedExtraCount = 0;
+
+    for (const d of decisions) {
+      const line = nextLineItems[d.lineIndex];
+      if (!line) continue;
+
+      if (d.action === 'skip') {
+        line.matchedItemId = '';
+        continue;
+      }
+
+      if (
+        (d.action === 'update_purchased' || d.action === 'update_partial' || d.action === 'link_existing') &&
+        d.targetItemId
+      ) {
+        const target = currentItems.find((i) => i.id === d.targetItemId);
+        if (!target) continue;
+        line.matchedItemId = target.id;
+        const entry = aggByItem.get(target.id) || {
+          qty: priorByItem.get(target.id)?.qty || 0,
+          total: priorByItem.get(target.id)?.total || 0,
+          hasPartial: false,
+          shops: new Set<string>(priorByItem.get(target.id)?.shops || []),
+        };
+        if (d.overrideTotalQty !== undefined) {
+          entry.overrideQty = Math.max(0, Number(d.overrideTotalQty) || 0);
+          if (d.overrideTotalAmount !== undefined) {
+            entry.overrideTotal = Math.max(0, Number(d.overrideTotalAmount) || 0);
+          }
+        } else {
+          entry.qty += Math.max(0, Number(d.quantity) || 0);
+          entry.total += Math.max(0, Number(d.totalPrice) || 0);
+        }
+        if (d.action === 'update_partial') entry.hasPartial = true;
+        if (bill.shopName) entry.shops.add(bill.shopName);
+        aggByItem.set(target.id, entry);
+      } else if (d.action === 'add_extra' && defaultListId) {
+        const name = (d.name || line.name || '').trim();
+        const qty = Math.max(0.001, Number(d.quantity) || 1);
+        const total = Math.max(0, Number(d.totalPrice) || 0);
+        if (!name) continue;
+
+        const unitPrice = qty > 0 ? Number((total / qty).toFixed(2)) : total;
+        const created: ShoppingItem = {
+          id: createLocalEntityId('item'),
+          ownerId: activeUid,
+          listId: defaultListId,
+          name: name.slice(0, 100),
+          quantity: qty,
+          unit: (d.unit || line.unit || 'piece').slice(0, 32),
+          brand: '',
+          category: (d.category || line.category || 'Grocery & Staples').slice(0, 60),
+          notes: `Additional purchase (${bill.shopName || 'Bill'})`,
+          status: 'purchased',
+          excludedFromEstimate: true,
+          priceUnavailable: false,
+          estimatedUnitPrice: 0,
+          estimatedTotal: 0,
+          priceSource: 'none',
+          priceConfidence: 'low',
+          actualQuantity: qty,
+          actualUnitPrice: unitPrice,
+          actualTotal: Number(total.toFixed(2)),
+          shopName: bill.shopName || '',
+          substituteName: '',
+          sessionId: bill.sessionId,
+          createdAt: now,
+          updatedAt: now,
+        };
+        newExtraItems.push(created);
+        line.matchedItemId = created.id;
+        addedExtraCount += 1;
+      }
+    }
+
+    const updatedItemPatches = new Map<
+      string,
+      {
+        status: ItemStatus;
+        actualQuantity: number;
+        actualUnitPrice: number;
+        actualTotal: number;
+        shopName: string;
+        sessionId: string;
+        updatedAt: number;
+      }
+    >();
+    let partialCount = 0;
+
+    for (const [itemId, agg] of aggByItem.entries()) {
+      const target = currentItems.find((i) => i.id === itemId);
+      if (!target) continue;
+      const finalQty = Number((agg.overrideQty !== undefined ? agg.overrideQty : agg.qty).toFixed(3));
+      const finalTotal = Number((agg.overrideTotal !== undefined ? agg.overrideTotal : agg.total).toFixed(2));
+      const unitPrice = finalQty > 0 ? Number((finalTotal / finalQty).toFixed(2)) : finalTotal;
+      const finalStatus: ItemStatus =
+        agg.hasPartial && finalQty < (Number(target.quantity) || 0) - 0.01 ? 'partial' : 'purchased';
+      if (finalStatus === 'partial') partialCount += 1;
+      updatedItemPatches.set(itemId, {
+        status: finalStatus,
+        actualQuantity: finalQty,
+        actualUnitPrice: unitPrice,
+        actualTotal: finalTotal,
+        shopName: Array.from(agg.shops).join(', ') || bill.shopName || target.shopName,
+        sessionId: bill.sessionId,
+        updatedAt: now,
+      });
+    }
+
+    const mappedItems = currentItems.map((it) => {
+      const patch = updatedItemPatches.get(it.id);
+      return patch ? { ...it, ...patch } : it;
+    });
+
+    commitWorkspaceMutation({
+      bills: stateRef.current.bills.map((b) =>
+        b.id === bill.id ? { ...b, lineItems: nextLineItems, updatedAt: now } : b,
+      ),
+      items: newExtraItems.length > 0 ? [...mappedItems, ...newExtraItems] : mappedItems,
+    });
+
+    const parts: string[] = [];
+    if (updatedItemPatches.size > 0) {
+      parts.push(`Updated ${updatedItemPatches.size} item${updatedItemPatches.size === 1 ? '' : 's'}`);
+    }
+    if (addedExtraCount > 0) {
+      parts.push(`added ${addedExtraCount} extra`);
+    }
+    if (partialCount > 0) {
+      parts.push(`${partialCount} marked Partial`);
+    }
+    showToast(parts.length > 0 ? parts.join(' · ') : 'Cross-check saved');
+  };
+
+  const handleVerifyBill = async (bill: Bill) => {
+    if (!activeUid) return;
+    const math = validateSavedBillMath(bill);
+    if (math.varianceLevel === 'major') {
+      setEditingBill(bill);
+      setScannerOpen(true);
+      showToast(`Check bill total (${math.difference > 0 ? '+' : ''}₹${math.difference.toFixed(2)}) before verifying`);
+      return;
+    }
+    const patch = {
+      status: 'verified' as const,
+      includedInActual: true,
+      discrepancyFlag: false,
+      mathStatus: math.status,
+      mathDifference: math.difference,
+      updatedAt: Date.now(),
+    };
+    commitWorkspaceMutation({
+      bills: stateRef.current.bills.map((b) => (b.id === bill.id ? { ...b, ...patch } : b)),
+    });
+    showToast(
+      math.varianceLevel === 'minor'
+        ? `Bill verified (small diff ${math.difference > 0 ? '+' : ''}₹${math.difference.toFixed(2)} noted)`
+        : 'Bill verified — Total OK',
+    );
+  };
+
+  const handleUpdateBill = async (
+    bill: Bill,
+    patch: Partial<Pick<Bill, 'status' | 'includedInActual'>>,
+  ) => {
+    if (!activeUid) return;
+    if (patch.status === 'verified') {
+      const math = validateSavedBillMath(bill);
+      if (math.varianceLevel === 'major') {
+        setEditingBill(bill);
+        setScannerOpen(true);
+        showToast(`Check bill total (${math.difference > 0 ? '+' : ''}₹${math.difference.toFixed(2)}) before verifying`);
+        return;
+      }
+    }
+    commitWorkspaceMutation({
+      bills: stateRef.current.bills.map((b) =>
+        b.id === bill.id ? { ...b, ...patch, updatedAt: Date.now() } : b,
+      ),
+    });
+    if (patch.status) {
+      showToast(`Bill updated to ${patch.status.replace('_', ' ')}`);
+    } else {
+      showToast('Bill inclusion updated');
+    }
+  };
+
+  const handleSaveBillEdits = async (
+    bill: Bill,
+    patch: Partial<
+      Pick<
+        Bill,
+        | 'shopName'
+        | 'receiptNumber'
+        | 'purchaseDate'
+        | 'tax'
+        | 'discount'
+        | 'otherCharges'
+        | 'totalAmount'
+        | 'itemsSum'
+        | 'lineItems'
+        | 'discrepancyFlag'
+      >
+    >,
+  ) => {
+    if (!activeUid) return;
+    commitWorkspaceMutation({
+      bills: stateRef.current.bills.map((b) =>
+        b.id === bill.id ? { ...b, ...patch, updatedAt: Date.now() } : b,
+      ),
+    });
+    showToast('Bill updated');
+  };
+
+  const handleDeleteBill = async (bill: Bill) => {
+    if (!activeUid) return;
+    if (bill.receiptId) void deleteLocalReceiptImage(bill.receiptId);
+    commitWorkspaceMutation({
+      bills: stateRef.current.bills.filter((b) => b.id !== bill.id),
+    });
+    showToast('Bill deleted (Google Drive file kept safe)');
+  };
+
+  const handleConfirmDeleteTrip = async (opts: { deleteDriveFiles: boolean }) => {
+    if (!activeUid || !deleteTripTarget) return;
+    const target = deleteTripTarget;
+    const tripBills = stateRef.current.bills.filter((b) => b.sessionId === target.id);
+    const tripEstimates = stateRef.current.estimateVersions.filter((ev) => ev.sessionId === target.id);
+    const tripPrices = stateRef.current.priceHistory.filter((ph) => ph.sessionId === target.id);
+    const tripPurchases = await handleLoadPurchases(target.id);
+    const receiptIds = tripBills.map((b) => b.receiptId).filter(Boolean);
+
+    const snapshot: DeletedTripSnapshot = {
+      session: target,
+      purchases: tripPurchases,
+      bills: tripBills,
+      estimateVersions: tripEstimates,
+      priceHistory: tripPrices,
+      receiptIds,
+      deletedAtMs: Date.now(),
+    };
+
+    let driveDeleteErrors = 0;
+    if (opts.deleteDriveFiles) {
+      const token = getCachedDriveToken();
+      if (token) {
+        for (const b of tripBills) {
+          if (b.driveFileId) {
+            try {
+              await deleteDriveReceiptFile(token, b.driveFileId);
+            } catch {
+              driveDeleteErrors += 1;
+            }
+          }
+        }
+      }
+    }
+
+    for (const rid of receiptIds) {
+      void deleteLocalReceiptImage(rid);
+    }
+
+    const nextPurchasesMap = { ...purchasesBySessionRef.current };
+    delete nextPurchasesMap[target.id];
+
+    commitWorkspaceMutation({
+      sessions: stateRef.current.sessions.filter((s) => s.id !== target.id),
+      bills: stateRef.current.bills.filter((b) => b.sessionId !== target.id),
+      estimateVersions: stateRef.current.estimateVersions.filter((ev) => ev.sessionId !== target.id),
+      priceHistory: stateRef.current.priceHistory.filter((ph) => ph.sessionId !== target.id),
+      purchasesBySession: nextPurchasesMap,
+    });
+
+    if (selectedSessionId === target.id) setSelectedSessionId('');
+    if (historySelectedSession?.id === target.id) setHistorySelectedSession(null);
+    setRecentlyDeletedTrips((prev) => [snapshot, ...prev].slice(0, 10));
+
+    const driveNote = opts.deleteDriveFiles
+      ? driveDeleteErrors > 0
+        ? ` (${driveDeleteErrors} Drive file(s) could not be deleted)`
+        : ' and opted-in Drive files removed'
+      : tripBills.some((b) => Boolean(b.driveFileId))
+      ? ' · Drive receipts kept safe'
+      : '';
+
+    showToast(`Deleted "${target.title}"${driveNote}`, opts.deleteDriveFiles ? undefined : snapshot);
+  };
+
+  const handleRestoreDeletedTrip = async (snapshot: DeletedTripSnapshot) => {
+    if (!activeUid) return;
+    const nextPurchasesMap = {
+      ...purchasesBySessionRef.current,
+      ...(snapshot.purchases.length > 0 ? { [snapshot.session.id]: snapshot.purchases } : {}),
+    };
+    commitWorkspaceMutation({
+      sessions: [snapshot.session, ...stateRef.current.sessions.filter((s) => s.id !== snapshot.session.id)],
+      bills: [...snapshot.bills, ...stateRef.current.bills],
+      estimateVersions: [...snapshot.estimateVersions, ...stateRef.current.estimateVersions],
+      priceHistory: [...snapshot.priceHistory, ...stateRef.current.priceHistory],
+      purchasesBySession: nextPurchasesMap,
+    });
+    setRecentlyDeletedTrips((prev) => prev.filter((x) => x.session.id !== snapshot.session.id));
+    setUndoDeleteSnapshot((cur) => (cur?.session.id === snapshot.session.id ? null : cur));
+    showToast(`Restored "${snapshot.session.title}"`);
+  };
+
+  const handleSaveSettings = async (
+    patch: Partial<
+      Pick<
+        UserProfile,
+        | 'displayName'
+        | 'phone'
+        | 'profileNote'
+        | 'monthlyBudget'
+        | 'defaultShop'
+        | 'preferredUnits'
+        | 'language'
+        | 'theme'
+        | 'state'
+        | 'district'
+        | 'locality'
+        | 'postalCode'
+        | 'preferredMarket'
+      >
+    >,
+  ) => {
+    if (!activeUid || !stateRef.current.profile) return;
+    commitWorkspaceMutation({
+      profile: { ...stateRef.current.profile, ...patch, updatedAt: Date.now() },
+    });
+    showToast('Preferences saved');
+  };
+
+  const handleCompleteProfileSetup = async (patch: {
+    displayName: string;
+    postalCode: string;
+    locality: string;
+    state: string;
+    district: string;
+    phone?: string;
+    profileNote?: string;
+  }) => {
+    if (!activeUid) return;
+    const base = stateRef.current.profile || createDefaultGuestProfile();
+    commitWorkspaceMutation({
+      profile: { ...base, ...patch, updatedAt: Date.now() },
+    });
+    showToast('Profile saved. Welcome to Shopping Hisab!');
+  };
+
+  // Loading auth gate
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-[#F4F6F9] dark:bg-[#0D1218] flex items-center justify-center">
+        <Loader2 className="w-7 h-7 animate-spin text-[#0A5C48]" />
+      </div>
+    );
+  }
+
+  if (!user && !isGuestMode) {
+    return (
+      <>
+        <AuthScreen
+          onSignIn={handleSignIn}
+          onContinueLocal={handleContinueLocal}
+          onOpenLegal={(tab) => setLegalModalTab(tab)}
+          loading={authLoading}
+          error={authError}
+        />
+        <PrivacyTermsModal
+          open={Boolean(legalModalTab)}
+          initialTab={legalModalTab || 'privacy'}
+          onClose={() => setLegalModalTab(null)}
+        />
+      </>
+    );
+  }
+
+  // First-login profile setup gate (requires 6-digit PIN code + locality/nearest market)
+  if (!dataLoading && !globalError && profile && !isProfileSetupComplete(profile)) {
+    return (
+      <>
+        <ProfileSetupView
+          profile={profile}
+          email={user?.email || 'Local device storage (Offline)'}
+          driveConnected={driveConnected}
+          driveBusy={driveBusy}
+          onConnectDrive={isGuestMode ? handleUpgradeGuestToGoogle : handleConnectDrive}
+          onCompleteSetup={handleCompleteProfileSetup}
+        />
+        {toast && (
+          <div
+            role="status"
+            className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 rounded-xl bg-[#1A2421] dark:bg-[#F4F1EA] text-white dark:text-[#1A2421] text-xs font-semibold shadow-lg whitespace-nowrap"
+          >
+            {toast}
+          </div>
+        )}
+      </>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-[#F4F6F9] dark:bg-[#0D1218] text-[#111827] dark:text-[#F3F6FA]">
+      <BottomNav
+        activeTab={activeTab}
+        onChange={navigateTab}
+        pendingCount={pendingCount}
+        hasActiveTrip={Boolean(activeSession)}
+      />
+
+      {/* Mobile compact header */}
+      <header className="lg:hidden sticky top-0 z-30 h-14 px-4 flex items-center justify-between bg-white/94 dark:bg-[#111720]/94 backdrop-blur-md border-b border-[#111827]/7 dark:border-white/8 pt-safe">
+        <div className="flex items-center gap-2">
+          <img
+            src="/src/assets/images/shopping_hisab_mark_1797657753377.jpg"
+            alt="Shopping Hisab"
+            referrerPolicy="no-referrer"
+            className="w-7 h-7 rounded-lg object-cover"
+          />
+          <span className="text-base font-extrabold tracking-tight text-[#0A5C48] dark:text-[#5FD1B6]">
+            Shopping Hisab
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          <PWAInstallButton variant="compact" />
+          {!isOnline && (
+            <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#B94B12] dark:text-[#FFB48C]">
+              <WifiOff className="w-3.5 h-3.5" />
+              Offline
+            </span>
+          )}
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7 pb-24 lg:pb-12">
+        {!isOnline && (
+          <div className="hidden lg:flex items-center gap-2 mb-4 px-4 py-2.5 rounded-xl bg-[#D95D1A]/10 text-[#9B3E0E] dark:text-[#FFB48C] text-xs font-semibold">
+            <WifiOff className="w-4 h-4" />
+            You are offline. Changes save instantly on this device and sync to Google Drive when back online.
+          </div>
+        )}
+
+        {globalError && (
+          <div role="alert" className="mb-4 px-4 py-3 rounded-2xl bg-[#D95D1A]/12 text-[#9B3E0E] dark:text-[#FFB48C] text-sm">
+            {globalError}
+          </div>
+        )}
+
+        {driveTokenExpired && !dataLoading && !isGuestMode && (
+          <div className="mb-4 px-4 py-3 rounded-2xl bg-white dark:bg-[#192320] border border-[#0F5C4C]/20 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+            <div className="flex items-center gap-2.5 text-xs text-[#1A2421] dark:text-[#F4F1EA]">
+              <HardDrive className="w-4 h-4 text-[#0F5C4C] dark:text-[#5FD1B6] shrink-0" />
+              <span>
+                Reconnect Google Drive ({profile?.driveAccountEmail}) to sync your data &amp; receipts.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleConnectDrive()}
+              disabled={driveBusy}
+              className="min-h-[36px] px-3.5 rounded-xl bg-[#0F5C4C] hover:bg-[#0B463A] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+            >
+              {driveBusy ? 'Connecting…' : 'Reconnect Drive'}
+            </button>
+          </div>
+        )}
+
+        {dataLoading ? (
+          <div className="py-20 flex flex-col items-center gap-3 text-[#5C6B66]">
+            <Loader2 className="w-7 h-7 animate-spin text-[#0F5C4C]" />
+            <p className="text-sm font-medium">Loading your household groceries…</p>
+          </div>
+        ) : (
+          <>
+            {activeTab === 'home' && (
+              <HomeView
+                profile={profile}
+                lists={lists}
+                items={items}
+                bills={bills}
+                activeSession={activeSession}
+                completedSessions={completedSessions}
+                onStartOrContinueTrip={() => navigateTab('shopping')}
+                onOpenHistory={() => navigateTab('history')}
+                onOpenSession={(session) => {
+                  setHistorySelectedSession(session);
+                  navigateTab('history');
+                }}
+              />
+            )}
+
+            {activeTab === 'shopping' && (
+              <ShoppingView
+                lists={lists}
+                items={items}
+                bills={bills}
+                sessions={sessions}
+                priceHistory={priceHistory}
+                localQuotes={localQuotes}
+                estimateVersions={estimateVersions}
+                profile={profile}
+                activeSession={activeSession}
+                defaultShop={profile?.defaultShop || ''}
+                isOnline={isOnline}
+                onSelectActiveSession={setSelectedSessionId}
+                onCreateNewTrip={handleCreateNewTrip}
+                onAddLocalQuote={handleAddLocalQuote}
+                onDeleteLocalQuote={handleDeleteLocalQuote}
+                onSaveEstimateVersion={handleSaveEstimateVersion}
+                onCreateList={handleCreateList}
+                onRenameList={handleRenameList}
+                onDeleteList={handleDeleteList}
+                onClearList={handleClearList}
+                onDeleteEmptySession={handleDeleteEmptySession}
+                onAddItem={handleAddItem}
+                onUpdateItemDetails={handleUpdateItemDetails}
+                onUpdateItemEstimate={handleUpdateItemEstimate}
+                onUpdateItemPurchase={handleUpdateItemPurchase}
+                onDeleteItem={handleDeleteItem}
+                onStartOrUpdateSession={handleStartOrUpdateSession}
+                onUpdateBill={handleUpdateBill}
+                onDeleteBill={handleDeleteBill}
+                onCompleteTrip={handleCompleteTrip}
+                onOpenAiEntry={(mode, listId) => {
+                  setAiSheetMode(mode);
+                  setAiSheetListId(listId);
+                  setAiSheetOpen(true);
+                }}
+                onOpenScanner={() => {
+                  setEditingBill(null);
+                  setScannerOpen(true);
+                }}
+                onInspectBill={(b) => {
+                  setEditingBill(b);
+                  setScannerOpen(true);
+                }}
+                onCrossCheckBill={(b) => setCrossCheckBill(b)}
+                onRequestDeleteTrip={(trip) => setDeleteTripTarget(trip)}
+                onOpenCompletedTrip={(session) => {
+                  setHistorySelectedSession(session);
+                  navigateTab('history');
+                }}
+                onLoadPurchases={handleLoadPurchases}
+                onLogExport={handleLogAudit}
+              />
+            )}
+
+            {activeTab === 'history' && (
+              <HistoryView
+                completedSessions={completedSessions}
+                bills={bills}
+                priceHistory={priceHistory}
+                driveConnected={driveConnected}
+                driveTokenExpired={driveTokenExpired}
+                onFetchDriveReceipt={handleFetchDriveReceipt}
+                onReconnectDrive={handleConnectDrive}
+                onLoadPurchases={handleLoadPurchases}
+                onVerifyBill={handleVerifyBill}
+                onUpdateBill={handleUpdateBill}
+                onSaveBillEdits={handleSaveBillEdits}
+                onDeleteBill={handleDeleteBill}
+                onRequestDeleteTrip={(trip) => setDeleteTripTarget(trip)}
+                recentlyDeletedTrips={recentlyDeletedTrips}
+                onRestoreTrip={handleRestoreDeletedTrip}
+                onOpenScanner={() => setScannerOpen(true)}
+                onLogExport={handleLogAudit}
+                initialSelectedSession={historySelectedSession}
+                onClearSelectedSession={() => setHistorySelectedSession(null)}
+              />
+            )}
+
+            {activeTab === 'reports' && (
+              <ReportsView
+                completedSessions={completedSessions}
+                onLoadPurchases={handleLoadPurchases}
+                onLogExport={handleLogAudit}
+              />
+            )}
+
+            {activeTab === 'profile' && (
+              <ProfileView
+                profile={profile}
+                email={user?.email || 'Local device mode'}
+                isGuestMode={isGuestMode && !user}
+                completedSessions={completedSessions}
+                driveConnected={driveConnected}
+                driveTokenExpired={driveTokenExpired}
+                driveBusy={driveBusy}
+                driveSyncBusy={driveSyncBusy}
+                driveLastSyncMs={driveLastSyncMs}
+                pendingDriveSync={pendingDriveSync}
+                driveError={driveError}
+                onConnectDrive={handleConnectDrive}
+                onDisconnectDrive={handleDisconnectDrive}
+                onSyncDriveNow={handleSyncDriveNow}
+                onRestoreFromDrive={handleRestoreFromDrive}
+                onUpgradeGuestToGoogle={handleUpgradeGuestToGoogle}
+                onOpenLegal={(tab) => setLegalModalTab(tab)}
+                onSaveSettings={handleSaveSettings}
+                onLoadPurchases={handleLoadPurchases}
+                onLogExport={handleLogAudit}
+                onSignOut={() => void handleSignOut()}
+                onSwitchAccount={() => void handleSwitchAccount()}
+                authSwitching={authSwitching}
+              />
+            )}
+          </>
+        )}
+      </main>
+
+      {/* Modals & Sheets */}
+      <AiEntrySheet
+        open={aiSheetOpen}
+        onClose={() => setAiSheetOpen(false)}
+        lists={lists}
+        existingItems={items}
+        defaultListId={aiSheetListId || lists[0]?.id || ''}
+        initialMode={aiSheetMode}
+        isOnline={isOnline}
+        onSaveItems={handleSaveBatchItems}
+      />
+
+      <BillScannerModal
+        open={scannerOpen}
+        onClose={() => {
+          setScannerOpen(false);
+          setEditingBill(null);
+        }}
+        sessionId={editingBill?.sessionId || activeSession?.id || ''}
+        shoppingItems={items}
+        existingBills={bills}
+        initialBill={editingBill}
+        isOnline={isOnline}
+        driveConnected={driveConnected}
+        driveTokenExpired={driveTokenExpired}
+        driveBusy={driveBusy}
+        onConnectDrive={isGuestMode ? handleUpgradeGuestToGoogle : handleConnectDrive}
+        onUploadToDrive={handleUploadToDrive}
+        onSaveBill={handleSaveBill}
+        onUpdateExistingBill={handleUpdateExistingBill}
+      />
+
+      <BillCrossCheckSheet
+        open={Boolean(crossCheckBill)}
+        bill={crossCheckBill}
+        tripItems={
+          crossCheckBill
+            ? (() => {
+                const sess = sessions.find((s) => s.id === crossCheckBill.sessionId);
+                if (sess?.selectedListIds && sess.selectedListIds.length > 0) {
+                  return items.filter((i) => sess.selectedListIds.includes(i.listId));
+                }
+                return items;
+              })()
+            : items
+        }
+        otherSessionBills={
+          crossCheckBill
+            ? bills.filter(
+                (b) => b.sessionId === crossCheckBill.sessionId && b.id !== crossCheckBill.id,
+              )
+            : []
+        }
+        onClose={() => setCrossCheckBill(null)}
+        onEditBillMath={(b) => {
+          setCrossCheckBill(null);
+          setEditingBill(b);
+          setScannerOpen(true);
+        }}
+        onScanAnotherBill={() => {
+          setCrossCheckBill(null);
+          setEditingBill(null);
+          setScannerOpen(true);
+        }}
+        onApply={handleApplyBillCrossCheck}
+      />
+
+      <DeleteTripModal
+        open={Boolean(deleteTripTarget)}
+        trip={deleteTripTarget}
+        billCount={deleteTripTarget ? bills.filter((b) => b.sessionId === deleteTripTarget.id).length : 0}
+        driveBillCount={
+          deleteTripTarget
+            ? bills.filter((b) => b.sessionId === deleteTripTarget.id && Boolean(b.driveFileId)).length
+            : 0
+        }
+        driveConnected={driveConnected && !driveTokenExpired}
+        itemCount={deleteTripTarget ? deleteTripTarget.purchasedCount : undefined}
+        onClose={() => setDeleteTripTarget(null)}
+        onConfirm={handleConfirmDeleteTrip}
+      />
+
+      <PrivacyTermsModal
+        open={Boolean(legalModalTab)}
+        initialTab={legalModalTab || 'privacy'}
+        onClose={() => setLegalModalTab(null)}
+      />
+
+      {/* Quiet Toast Feedback (with optional Undo for deleted trips) */}
+      {toast && (
+        <div
+          role="status"
+          className="fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-[#1A2421] dark:bg-[#F4F1EA] text-white dark:text-[#1A2421] text-xs font-semibold shadow-lg flex items-center gap-3 max-w-[92vw]"
+        >
+          <span className="truncate">{toast}</span>
+          {undoDeleteSnapshot && (
+            <button
+              type="button"
+              onClick={() => void handleRestoreDeletedTrip(undoDeleteSnapshot)}
+              className="px-2.5 py-1 rounded-lg bg-amber-400 text-[#111827] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+            >
+              <RotateCcw className="w-3 h-3" />
+              Undo
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

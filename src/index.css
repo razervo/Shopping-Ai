@@ -1,0 +1,72 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --color-hisab-bg: #F4F6F9;
+  --color-hisab-surface: #FFFFFF;
+  --color-hisab-green: #0A5C48;
+  --color-hisab-green-dark: #074335;
+  --color-hisab-orange: #E05A16;
+  --color-hisab-orange-dark: #BA450D;
+  --color-hisab-ink: #111827;
+  --color-hisab-muted: #5B6472;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: #F4F6F9;
+    color: #111827;
+    overflow-x: hidden;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .dark html,
+  .dark body {
+    background-color: #0D1218;
+    color: #F3F6FA;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.super-card {
+  background-color: #FFFFFF;
+  box-shadow: 0 1px 2px rgba(17, 24, 39, 0.04), 0 6px 20px -12px rgba(17, 24, 39, 0.12);
+}
+
+.dark .super-card {
+  background-color: #151C25;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.05), 0 8px 24px -14px rgba(0, 0, 0, 0.55);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

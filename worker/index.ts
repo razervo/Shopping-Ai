@@ -1,0 +1,84 @@
+import {
+  handleComparePrices,
+  handleEstimatePrices,
+  handleParseItems,
+  handleScanBill,
+  handleScanList,
+} from '../src/lib/aiHandlers';
+
+interface AssetsFetcher {
+  fetch(input: Request | URL | string, init?: RequestInit): Promise<Response>;
+}
+
+export interface WorkerEnv {
+  ASSETS: AssetsFetcher;
+  GEMINI_API_KEY?: string;
+  GEMINI_MODEL?: string;
+}
+
+function jsonResponse(body: Record<string, unknown>, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+    },
+  });
+}
+
+export default {
+  async fetch(request: Request, env: WorkerEnv): Promise<Response> {
+    const url = new URL(request.url);
+
+    if (url.pathname === '/api/health' && request.method === 'GET') {
+      return jsonResponse({ ok: true, service: 'shopping-hisab', runtime: 'cloudflare-worker' });
+    }
+
+    if (url.pathname.startsWith('/api/ai/')) {
+      if (request.method !== 'POST') {
+        return jsonResponse({ error: 'Method not allowed.' }, 405);
+      }
+
+      if (request.headers.get('x-requested-with') !== 'ShoppingHisab') {
+        return jsonResponse({ error: 'Request rejected: missing application header.' }, 403);
+      }
+
+      let body: unknown = {};
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ error: 'Invalid JSON request body.' }, 400);
+      }
+
+      const cfg = {
+        apiKey: env.GEMINI_API_KEY,
+        model: env.GEMINI_MODEL || 'gemini-2.5-flash',
+      };
+
+      if (url.pathname === '/api/ai/parse-items') {
+        const res = await handleParseItems(body, cfg);
+        return jsonResponse(res.body, res.status);
+      }
+      if (url.pathname === '/api/ai/estimate-prices') {
+        const res = await handleEstimatePrices(body, cfg);
+        return jsonResponse(res.body, res.status);
+      }
+      if (url.pathname === '/api/ai/scan-bill') {
+        const res = await handleScanBill(body, cfg);
+        return jsonResponse(res.body, res.status);
+      }
+      if (url.pathname === '/api/ai/scan-list') {
+        const res = await handleScanList(body, cfg);
+        return jsonResponse(res.body, res.status);
+      }
+      if (url.pathname === '/api/ai/compare-prices') {
+        const res = await handleComparePrices(body, cfg);
+        return jsonResponse(res.body, res.status);
+      }
+
+      return jsonResponse({ error: 'API route not found.' }, 404);
+    }
+
+    return env.ASSETS.fetch(request);
+  },
+};

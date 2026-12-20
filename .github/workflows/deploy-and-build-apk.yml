@@ -1,0 +1,127 @@
+name: Build, Deploy Cloudflare & Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      app_domain:
+        description: 'Deployed HTTPS domain (e.g. shopping-hisab.yourname.workers.dev)'
+        required: false
+        default: ''
+      build_apk:
+        description: 'Build signed Android TWA APK (.apk & .aab)'
+        type: boolean
+        default: true
+
+jobs:
+  verify-and-build:
+    name: Typecheck & Vite Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: dist/
+
+  deploy-cloudflare:
+    name: Deploy to Cloudflare Workers
+    needs: verify-and-build
+    if: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Deploy Worker + Static Assets
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+  build-android-apk:
+    name: Build Signed Android TWA APK
+    needs: verify-and-build
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.build_apk == true) || startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    env:
+      TARGET_DOMAIN: ${{ inputs.app_domain || vars.APP_DOMAIN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate configuration
+        run: |
+          if [ -z "$TARGET_DOMAIN" ]; then
+            echo "Set APP_DOMAIN in repository Variables or workflow dispatch input (without https://)."
+            exit 1
+          fi
+          if [ -z "${{ secrets.SIGNINGKEY_BASE64 }}" ]; then
+            echo "Missing SIGNINGKEY_BASE64 repository secret. See DEPLOYMENT.md."
+            exit 1
+          fi
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Bubblewrap CLI
+        run: npm install -g @bubblewrap/cli
+
+      - name: Decode keystore & update twa-manifest.json
+        run: |
+          echo "${{ secrets.SIGNINGKEY_BASE64 }}" | base64 -d > android.keystore
+          node -e '
+            const fs = require("fs");
+            const cfg = JSON.parse(fs.readFileSync("twa-manifest.json", "utf8"));
+            const host = process.env.TARGET_DOMAIN.replace(/^https?:\/\//, "").replace(/\/+$/, "");
+            cfg.host = host;
+            cfg.iconUrl = `https://${host}/pwa-512x512.png`;
+            cfg.maskableIconUrl = `https://${host}/pwa-maskable-512x512.png`;
+            cfg.webManifestUrl = `https://${host}/manifest.webmanifest`;
+            cfg.fullScopeUrl = `https://${host}/`;
+            cfg.signingKey.alias = "${{ secrets.KEY_ALIAS || 'shoppinghisab' }}";
+            fs.writeFileSync("twa-manifest.json", JSON.stringify(cfg, null, 2));
+          '
+
+      - name: Configure Bubblewrap SDK paths & generate Android project
+        run: |
+          mkdir -p ~/.bubblewrap
+          cat <<EOF > ~/.bubblewrap/config.json
+          {
+            "jdkPath": "$JAVA_HOME",
+            "androidSdkPath": "$ANDROID_HOME"
+          }
+          EOF
+          npx bubblewrap update --skipVersionUpgrade || true
+          echo -e "${{ secrets.KEYSTORE_PASSWORD }}\n${{ secrets.KEY_PASSWORD }}" | npx bubblewrap build --skipPwaValidation
+
+      - name: Print SHA-256 fingerprint for assetlinks.json
+        run: |
+          keytool -list -v -keystore android.keystore -alias "${{ secrets.KEY_ALIAS || 'shoppinghisab' }}" -storepass "${{ secrets.KEYSTORE_PASSWORD }}" | grep "SHA256:" || true
+
+      - name: Upload signed APK & AAB artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: shopping-hisab-android
+          path: |
+            app-release-signed.apk
+            app-release-bundle.aab

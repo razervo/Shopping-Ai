@@ -1,0 +1,334 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ResponsiveContainer,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  Tooltip,
+  CartesianGrid,
+  PieChart,
+  Pie,
+  Cell,
+  Legend,
+} from 'recharts';
+import { Download, FileSpreadsheet } from 'lucide-react';
+import type { ActualPurchase, ShoppingSession } from '../types';
+import { formatDateShort, formatINR } from '../lib/units';
+import { exportTripsCSV, exportTripsPDF } from '../lib/exports';
+
+interface ReportsViewProps {
+  completedSessions: ShoppingSession[];
+  onLoadPurchases: (sessionId: string) => Promise<ActualPurchase[]>;
+  onLogExport: (kind: 'export_csv' | 'export_pdf', summary: string) => Promise<void>;
+}
+
+const CHART_COLORS = ['#0F5C4C', '#D95D1A', '#2D8A74', '#E59A3D', '#5C6B66', '#8B5A2B'];
+
+type DateRange = 'all' | 'month' | '30d' | '90d';
+
+export const ReportsView: React.FC<ReportsViewProps> = ({
+  completedSessions,
+  onLoadPurchases,
+  onLogExport,
+}) => {
+  const [range, setRange] = useState<DateRange>('all');
+  const [allPurchases, setAllPurchases] = useState<Record<string, ActualPurchase[]>>({});
+  const [loadingDetails, setLoadingDetails] = useState(false);
+
+  const filteredSessions = useMemo(() => {
+    const now = Date.now();
+    const monthPrefix = new Date().toISOString().slice(0, 7);
+    return completedSessions.filter((s) => {
+      if (range === 'all') return true;
+      if (range === 'month') return s.tripDate.startsWith(monthPrefix);
+      const days = range === '30d' ? 30 : 90;
+      const ms = new Date(`${s.tripDate}T00:00:00`).getTime();
+      return !Number.isNaN(ms) && now - ms <= days * 86_400_000;
+    });
+  }, [completedSessions, range]);
+
+  const loadMissingPurchases = async () => {
+    setLoadingDetails(true);
+    try {
+      const next: Record<string, ActualPurchase[]> = { ...allPurchases };
+      for (const s of filteredSessions) {
+        if (!next[s.id]) {
+          next[s.id] = await onLoadPurchases(s.id);
+        }
+      }
+      setAllPurchases(next);
+      return next;
+    } finally {
+      setLoadingDetails(false);
+    }
+  };
+
+  const totalSpend = filteredSessions.reduce((s, t) => s + t.finalActualTotal, 0);
+  const totalEst = filteredSessions.reduce((s, t) => s + t.estimatedTotal, 0);
+  const totalVariance = totalEst - totalSpend;
+  const avgTrip = filteredSessions.length > 0 ? totalSpend / filteredSessions.length : 0;
+
+  const monthlyData = useMemo(() => {
+    const map = new Map<string, { label: string; estimated: number; actual: number }>();
+    for (const s of filteredSessions) {
+      const key = s.tripDate.slice(0, 7);
+      const cur = map.get(key) || { label: key, estimated: 0, actual: 0 };
+      cur.estimated = Number((cur.estimated + s.estimatedTotal).toFixed(2));
+      cur.actual = Number((cur.actual + s.finalActualTotal).toFixed(2));
+      map.set(key, cur);
+    }
+    return Array.from(map.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([, v]) => v);
+  }, [filteredSessions]);
+
+  const tripComparisonData = useMemo(
+    () =>
+      [...filteredSessions]
+        .slice(0, 8)
+        .reverse()
+        .map((s) => ({
+          name: formatDateShort(s.tripDate).replace(/ \d{4}$/, ''),
+          estimated: s.estimatedTotal,
+          actual: s.finalActualTotal,
+        })),
+    [filteredSessions],
+  );
+
+  const loadedPurchasesList = useMemo(() => {
+    const rows: ActualPurchase[] = [];
+    for (const s of filteredSessions) {
+      if (allPurchases[s.id]) rows.push(...allPurchases[s.id]);
+    }
+    return rows;
+  }, [filteredSessions, allPurchases]);
+
+  const categoryBreakdown = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const p of loadedPurchasesList) {
+      if (p.totalPrice <= 0) continue;
+      map.set(p.category, (map.get(p.category) || 0) + p.totalPrice);
+    }
+    return Array.from(map.entries())
+      .map(([name, value]) => ({ name, value: Number(value.toFixed(2)) }))
+      .sort((a, b) => b.value - a.value)
+      .slice(0, 6);
+  }, [loadedPurchasesList]);
+
+  const frequentItems = useMemo(() => {
+    const map = new Map<string, { name: string; count: number; totalSpent: number }>();
+    for (const p of loadedPurchasesList) {
+      if (p.status === 'pending' || p.status === 'unavailable') continue;
+      const key = p.itemName.trim().toLowerCase();
+      const cur = map.get(key) || { name: p.itemName, count: 0, totalSpent: 0 };
+      cur.count += 1;
+      cur.totalSpent += p.totalPrice;
+      map.set(key, cur);
+    }
+    return Array.from(map.values())
+      .sort((a, b) => b.count - a.count || b.totalSpent - a.totalSpent)
+      .slice(0, 8);
+  }, [loadedPurchasesList]);
+
+  const handleExport = async (type: 'csv' | 'pdf') => {
+    const data = await loadMissingPurchases();
+    if (type === 'csv') {
+      exportTripsCSV(filteredSessions, data, `shopping-hisab-${range}.csv`);
+      await onLogExport('export_csv', `Exported ${range} report CSV`);
+    } else {
+      exportTripsPDF(`Expense Report (${range})`, filteredSessions, data, `shopping-hisab-${range}.pdf`);
+      await onLogExport('export_pdf', `Exported ${range} report PDF`);
+    }
+  };
+
+  return (
+    <div className="space-y-6 pb-20 lg:pb-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-extrabold text-[#1A2421] dark:text-[#F4F1EA]">
+            Reports & Insights
+          </h1>
+          <p className="text-xs text-[#5C6B66] dark:text-[#A3B3AE] mt-0.5">
+            Track monthly grocery spend, savings, and category breakdowns in ₹
+          </p>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          <div className="bg-white dark:bg-[#192320] p-1 rounded-xl shadow-sm inline-flex">
+            {([
+              ['month', 'This month'],
+              ['30d', '30 days'],
+              ['90d', '90 days'],
+              ['all', 'All time'],
+            ] as const).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setRange(id)}
+                className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                  range === id ? 'bg-[#0F5C4C] text-white' : 'text-[#5C6B66] dark:text-[#A3B3AE]'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {filteredSessions.length > 0 && (
+            <>
+              <button
+                type="button"
+                onClick={() => void handleExport('csv')}
+                className="min-h-[40px] px-3.5 rounded-xl bg-white dark:bg-[#192320] text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-[#0F5C4C]" />
+                CSV
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleExport('pdf')}
+                className="min-h-[40px] px-3.5 rounded-xl bg-[#0F5C4C] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                PDF
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* KPI Row */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white dark:bg-[#192320] rounded-3xl p-5 shadow-sm">
+          <p className="text-xs text-[#5C6B66]">Total expenditure</p>
+          <p className="text-2xl font-extrabold tabular-nums mt-1">{formatINR(totalSpend)}</p>
+        </div>
+        <div className="bg-white dark:bg-[#192320] rounded-3xl p-5 shadow-sm">
+          <p className="text-xs text-[#5C6B66]">Average trip cost</p>
+          <p className="text-2xl font-extrabold tabular-nums mt-1">{formatINR(avgTrip)}</p>
+        </div>
+        <div className="bg-white dark:bg-[#192320] rounded-3xl p-5 shadow-sm">
+          <p className="text-xs text-[#5C6B66]">{totalVariance >= 0 ? 'Net savings' : 'Overspending'}</p>
+          <p className={`text-2xl font-extrabold tabular-nums mt-1 ${totalVariance >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-[#B94B12] dark:text-[#FFB48C]'}`}>
+            {formatINR(Math.abs(totalVariance))}
+          </p>
+        </div>
+        <div className="bg-white dark:bg-[#192320] rounded-3xl p-5 shadow-sm">
+          <p className="text-xs text-[#5C6B66]">Completed trips</p>
+          <p className="text-2xl font-extrabold tabular-nums mt-1">{filteredSessions.length}</p>
+        </div>
+      </div>
+
+      {filteredSessions.length === 0 ? (
+        <div className="bg-white dark:bg-[#192320] rounded-3xl p-10 shadow-sm text-center">
+          <p className="text-sm font-semibold">No data for this date range</p>
+          <p className="text-xs text-[#5C6B66] mt-1">
+            Complete a grocery trip to see charts, category spending, and exportable reports.
+          </p>
+        </div>
+      ) : (
+        <>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            {/* Estimated vs Actual */}
+            <div className="bg-white dark:bg-[#192320] rounded-3xl p-6 shadow-sm">
+              <h2 className="text-sm font-bold mb-4">Estimated vs actual spend (recent trips)</h2>
+              <div className="h-64">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={tripComparisonData}>
+                    <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.15} />
+                    <XAxis dataKey="name" tick={{ fontSize: 11 }} />
+                    <YAxis tick={{ fontSize: 11 }} />
+                    <Tooltip formatter={(val) => formatINR(Number(val))} />
+                    <Legend wrapperStyle={{ fontSize: 12 }} />
+                    <Bar dataKey="estimated" name="Estimated" fill="#94B5AC" radius={[6, 6, 0, 0]} />
+                    <Bar dataKey="actual" name="Actual" fill="#0F5C4C" radius={[6, 6, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+
+            {/* Monthly spending */}
+            <div className="bg-white dark:bg-[#192320] rounded-3xl p-6 shadow-sm">
+              <h2 className="text-sm font-bold mb-4">Monthly grocery expenditure</h2>
+              <div className="h-64">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={monthlyData}>
+                    <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.15} />
+                    <XAxis dataKey="label" tick={{ fontSize: 11 }} />
+                    <YAxis tick={{ fontSize: 11 }} />
+                    <Tooltip formatter={(val) => formatINR(Number(val))} />
+                    <Bar dataKey="actual" name="Actual spend" fill="#D95D1A" radius={[6, 6, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          </div>
+
+          {/* Category breakdown + Frequent items (load on user click to stay quota-efficient) */}
+          <div className="bg-white dark:bg-[#192320] rounded-3xl p-6 shadow-sm space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold">Category breakdown & top items</h2>
+                <p className="text-xs text-[#5C6B66]">
+                  Analyzes line-item snapshots across {filteredSessions.length} trip{filteredSessions.length === 1 ? '' : 's'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadMissingPurchases()}
+                disabled={loadingDetails}
+                className="min-h-[40px] px-4 rounded-xl bg-[#FAF6F0] dark:bg-[#24322E] text-xs font-semibold text-[#0F5C4C] dark:text-[#5FD1B6] cursor-pointer"
+              >
+                {loadingDetails
+                  ? 'Loading…'
+                  : loadedPurchasesList.length > 0
+                    ? 'Refresh breakdown'
+                    : 'Load category breakdown'}
+              </button>
+            </div>
+
+            {loadedPurchasesList.length > 0 && (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 pt-2">
+                <div className="h-64">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <PieChart>
+                      <Pie
+                        data={categoryBreakdown}
+                        dataKey="value"
+                        nameKey="name"
+                        innerRadius={52}
+                        outerRadius={88}
+                        paddingAngle={2}
+                      >
+                        {categoryBreakdown.map((_, idx) => (
+                          <Cell key={idx} fill={CHART_COLORS[idx % CHART_COLORS.length]} />
+                        ))}
+                      </Pie>
+                      <Tooltip formatter={(val) => formatINR(Number(val))} />
+                      <Legend wrapperStyle={{ fontSize: 12 }} />
+                    </PieChart>
+                  </ResponsiveContainer>
+                </div>
+
+                <div>
+                  <h3 className="text-xs font-semibold text-[#5C6B66] mb-3">Frequently purchased items</h3>
+                  <div className="divide-y divide-[#1A2421]/6 dark:divide-white/8">
+                    {frequentItems.map((fi) => (
+                      <div key={fi.name} className="py-2.5 flex items-center justify-between text-sm">
+                        <span>
+                          {fi.name}{' '}
+                          <span className="text-xs text-[#5C6B66]">({fi.count}x)</span>
+                        </span>
+                        <span className="font-bold tabular-nums">{formatINR(fi.totalSpent)}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+};

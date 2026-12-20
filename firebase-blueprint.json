@@ -1,0 +1,321 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile and preferences",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 200 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "currency": { "type": "string", "enum": ["INR"] },
+        "preferredUnits": { "type": "string", "enum": ["metric", "household"] },
+        "language": { "type": "string", "enum": ["en", "hi-en"] },
+        "theme": { "type": "string", "enum": ["light", "dark", "system"] },
+        "monthlyBudget": { "type": "number" },
+        "defaultShop": { "type": "string", "maxLength": 100 },
+        "state": { "type": "string", "maxLength": 80 },
+        "district": { "type": "string", "maxLength": 80 },
+        "locality": { "type": "string", "maxLength": 120 },
+        "postalCode": { "type": "string", "maxLength": 6, "pattern": "^([0-9]{6})?$" },
+        "preferredMarket": { "type": "string", "maxLength": 120 },
+        "driveFolderId": { "type": "string", "maxLength": 160 },
+        "driveAccountEmail": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "displayName", "currency", "preferredUnits", "language", "theme", "monthlyBudget", "createdAt", "updatedAt"]
+    },
+    "ShoppingList": {
+      "title": "ShoppingList",
+      "description": "Household grocery shopping list",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "category": { "type": "string", "maxLength": 60 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "sortOrder": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "category", "notes", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "ShoppingItem": {
+      "title": "ShoppingItem",
+      "description": "Individual grocery item belonging to a shopping list",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "listId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "quantity": { "type": "number" },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["pending", "purchased", "partial", "unavailable", "substituted"] },
+        "excludedFromEstimate": { "type": "boolean" },
+        "estimatedUnitPrice": { "type": "number" },
+        "estimatedTotal": { "type": "number" },
+        "priceSource": { "type": "string", "enum": ["none", "user", "history", "ai", "verified"] },
+        "priceConfidence": { "type": "string", "enum": ["low", "medium", "high", "none"] },
+        "actualQuantity": { "type": "number" },
+        "actualUnitPrice": { "type": "number" },
+        "actualTotal": { "type": "number" },
+        "shopName": { "type": "string", "maxLength": 100 },
+        "substituteName": { "type": "string", "maxLength": 100 },
+        "sessionId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "listId", "name", "quantity", "unit", "category", "notes", "status",
+        "excludedFromEstimate", "estimatedUnitPrice", "estimatedTotal", "priceSource",
+        "priceConfidence", "actualQuantity", "actualUnitPrice", "actualTotal", "shopName",
+        "substituteName", "sessionId", "createdAt", "updatedAt"
+      ]
+    },
+    "ShoppingSession": {
+      "title": "ShoppingSession",
+      "description": "An active or completed grocery shopping trip",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "status": { "type": "string", "enum": ["planning", "estimating", "shopping", "finishing", "completed"] },
+        "stage": { "type": "number" },
+        "selectedListIds": { "type": "array" },
+        "shopNames": { "type": "array" },
+        "estimatedTotal": { "type": "number" },
+        "calculatedActualTotal": { "type": "number" },
+        "finalActualTotal": { "type": "number" },
+        "finalAdjustmentNote": { "type": "string", "maxLength": 300 },
+        "purchasedCount": { "type": "number" },
+        "pendingCount": { "type": "number" },
+        "billCount": { "type": "number" },
+        "unverifiedBillCount": { "type": "number" },
+        "savingsOrOverspend": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 400 },
+        "completedAtMs": { "type": "number" },
+        "tripDate": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "title", "status", "stage", "selectedListIds", "shopNames",
+        "estimatedTotal", "calculatedActualTotal", "finalActualTotal", "finalAdjustmentNote",
+        "purchasedCount", "pendingCount", "billCount", "unverifiedBillCount",
+        "savingsOrOverspend", "notes", "completedAtMs", "tripDate", "createdAt", "updatedAt"
+      ]
+    },
+    "ActualPurchase": {
+      "title": "ActualPurchase",
+      "description": "Immutable line-item purchase record captured for a shopping trip",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sourceItemId": { "type": "string", "maxLength": 128 },
+        "itemName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "plannedQuantity": { "type": "number" },
+        "quantityPurchased": { "type": "number" },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "estimatedUnitPrice": { "type": "number" },
+        "estimatedTotal": { "type": "number" },
+        "unitPrice": { "type": "number" },
+        "totalPrice": { "type": "number" },
+        "shopName": { "type": "string", "maxLength": 100 },
+        "status": { "type": "string", "enum": ["pending", "purchased", "partial", "unavailable", "substituted"] },
+        "substituteName": { "type": "string", "maxLength": 100 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "sessionId", "sourceItemId", "itemName", "category", "plannedQuantity",
+        "quantityPurchased", "unit", "estimatedUnitPrice", "estimatedTotal", "unitPrice",
+        "totalPrice", "shopName", "status", "substituteName", "notes", "createdAt", "updatedAt"
+      ]
+    },
+    "Bill": {
+      "title": "Bill",
+      "description": "Scanned grocery bill with OCR extraction and review status",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sessionId": { "type": "string", "maxLength": 128 },
+        "shopName": { "type": "string", "maxLength": 120 },
+        "receiptNumber": { "type": "string", "maxLength": 80 },
+        "purchaseDate": { "type": "string", "maxLength": 32 },
+        "subtotal": { "type": "number" },
+        "tax": { "type": "number" },
+        "discount": { "type": "number" },
+        "otherCharges": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "itemsSum": { "type": "number" },
+        "status": { "type": "string", "enum": ["uploaded", "pending_review", "verified", "unverified", "duplicate", "void", "failed"] },
+        "includedInActual": { "type": "boolean" },
+        "duplicateOfBillId": { "type": "string", "maxLength": 128 },
+        "driveFileId": { "type": "string", "maxLength": 160 },
+        "driveWebViewLink": { "type": "string", "maxLength": 600 },
+        "imageHash": { "type": "string", "maxLength": 128 },
+        "receiptId": { "type": "string", "maxLength": 128 },
+        "lineItems": { "type": "array" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "discrepancyFlag": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "sessionId", "shopName", "purchaseDate", "subtotal", "tax", "discount",
+        "totalAmount", "itemsSum", "status", "imageHash", "receiptId", "lineItems", "notes",
+        "discrepancyFlag", "createdAt", "updatedAt"
+      ]
+    },
+    "Receipt": {
+      "title": "Receipt",
+      "description": "Metadata pointer for uploaded grocery receipt images and PDFs",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "billId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sessionId": { "type": "string", "maxLength": 128 },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "mimeType": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "fileSize": { "type": "number" },
+        "imageHash": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "storageUrl": { "type": "string", "maxLength": 800 },
+        "driveFileId": { "type": "string", "maxLength": 160 },
+        "driveFolderId": { "type": "string", "maxLength": 160 },
+        "storageMode": { "type": "string", "enum": ["google_drive", "cloud", "device_local"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "billId", "sessionId", "fileName", "mimeType", "fileSize", "imageHash", "storageUrl", "storageMode", "createdAt"]
+    },
+    "PriceHistoryEntry": {
+      "title": "PriceHistoryEntry",
+      "description": "Unit-normalized historical price observation",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemKey": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "itemName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "originalQuantity": { "type": "number" },
+        "originalUnit": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "originalTotal": { "type": "number" },
+        "baseUnit": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "pricePerBaseUnit": { "type": "number" },
+        "shopName": { "type": "string", "maxLength": 100 },
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "purchasedDate": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "itemKey", "itemName", "category", "originalQuantity", "originalUnit",
+        "originalTotal", "baseUnit", "pricePerBaseUnit", "shopName", "sessionId", "purchasedDate", "createdAt"
+      ]
+    },
+    "LocalQuote": {
+      "title": "LocalQuote",
+      "description": "User-entered local shop or verified online price quote for basket comparison",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemKey": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "itemName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "quantity": { "type": "number" },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "baseUnit": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "priceTotal": { "type": "number" },
+        "pricePerBaseUnit": { "type": "number" },
+        "shopName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "locality": { "type": "string", "maxLength": 120 },
+        "sourceUrl": { "type": "string", "maxLength": 500 },
+        "checkedDate": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "itemKey", "itemName", "quantity", "unit", "baseUnit",
+        "priceTotal", "pricePerBaseUnit", "shopName", "locality", "sourceUrl",
+        "checkedDate", "createdAt"
+      ]
+    },
+    "EstimateVersion": {
+      "title": "EstimateVersion",
+      "description": "Saved snapshot of a shopping trip estimate for comparison over time",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sessionId": { "type": "string", "maxLength": 128 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "totalEstimated": { "type": "number" },
+        "itemCount": { "type": "number" },
+        "sourceSummary": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "sessionId", "label", "totalEstimated", "itemCount", "sourceSummary", "createdAt"]
+    },
+    "AuditEvent": {
+      "title": "AuditEvent",
+      "description": "Immutable log of major user shopping actions",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventType": { "type": "string", "enum": ["trip_completed", "bill_verified", "export_csv", "export_pdf", "list_deleted", "drive_upload", "estimate_snapshot"] },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "refId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "eventType", "summary", "refId", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and app preferences strictly isolated to userId"
+    },
+    "/users/{userId}/lists/{listId}": {
+      "schema": { "$ref": "#/entities/ShoppingList" },
+      "description": "Grocery shopping lists owned by userId"
+    },
+    "/users/{userId}/items/{itemId}": {
+      "schema": { "$ref": "#/entities/ShoppingItem" },
+      "description": "Grocery items owned by userId, linked to lists and active sessions"
+    },
+    "/users/{userId}/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ShoppingSession" },
+      "description": "Active and completed grocery shopping trips owned by userId"
+    },
+    "/users/{userId}/sessions/{sessionId}/purchases/{purchaseId}": {
+      "schema": { "$ref": "#/entities/ActualPurchase" },
+      "description": "Line-item purchases recorded within a shopping session"
+    },
+    "/users/{userId}/bills/{billId}": {
+      "schema": { "$ref": "#/entities/Bill" },
+      "description": "OCR-extracted grocery bills owned by userId"
+    },
+    "/users/{userId}/receipts/{receiptId}": {
+      "schema": { "$ref": "#/entities/Receipt" },
+      "description": "Receipt image metadata and hashes owned by userId"
+    },
+    "/users/{userId}/priceHistory/{priceId}": {
+      "schema": { "$ref": "#/entities/PriceHistoryEntry" },
+      "description": "Normalized unit price history entries owned by userId"
+    },
+    "/users/{userId}/localQuotes/{quoteId}": {
+      "schema": { "$ref": "#/entities/LocalQuote" },
+      "description": "User-entered local shop and market price quotes owned by userId"
+    },
+    "/users/{userId}/estimateVersions/{versionId}": {
+      "schema": { "$ref": "#/entities/EstimateVersion" },
+      "description": "Saved estimate snapshot versions owned by userId"
+    },
+    "/users/{userId}/auditEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/AuditEvent" },
+      "description": "Append-only user audit events"
+    }
+  }
+}
