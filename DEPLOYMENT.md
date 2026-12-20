@@ -35,8 +35,8 @@ Use the **GitHub button** in AI Studio (or push locally to your repository's `ma
 
 ## 3. Publish Google Cloud OAuth & Firebase Authorized Domains
 Before external users sign in with Google & Google Drive:
-1. **Firebase Console** (`sound-chiller-ttpfc` -> Authentication -> Settings -> Authorized domains):
-   Add your Cloudflare domain, e.g. `shopping-hisab.<your-subdomain>.workers.dev` (and any custom domain).
+1. **Firebase Console** (`shopping-hisab-f5002` -> Authentication -> Settings -> Authorized domains):
+   Add your Cloudflare domain, e.g. `shopping-ai.hasimabd13.workers.dev` (and any custom domain).
 2. **Google Cloud Console** -> APIs & Services -> OAuth Consent Screen:
    - Add your Cloudflare domain to **Authorized domains**.
    - Set **Privacy Policy URL** to `https://<your-domain>/privacy` and **Terms URL** to `https://<your-domain>/terms` (both routes are served natively by the app).

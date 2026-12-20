@@ -78,6 +78,20 @@ export async function getOrCreateUserProfile(user: {
   }
 }
 
+export async function fetchLegacyUserProfile(uid: string): Promise<UserProfile | null> {
+  const path = `users/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid));
+    return snap.exists() ? (snap.data() as UserProfile) : null;
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    if (code === 'unavailable' || code === 'failed-precondition') {
+      return null;
+    }
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
 export async function updateUserProfile(
   uid: string,
   patch: Partial<

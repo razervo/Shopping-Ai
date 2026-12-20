@@ -1,6 +1,6 @@
 {
   "packageId": "app.shoppinghisab.twa",
-  "host": "shopping-hisab.your-subdomain.workers.dev",
+  "host": "shopping-ai.hasimabd13.workers.dev",
   "name": "Shopping Hisab",
   "launcherName": "ShopHisab",
   "display": "standalone",
@@ -13,8 +13,8 @@
   "backgroundColor": "#FAF6F0",
   "enableNotifications": false,
   "startUrl": "/",
-  "iconUrl": "https://shopping-hisab.your-subdomain.workers.dev/pwa-512x512.png",
-  "maskableIconUrl": "https://shopping-hisab.your-subdomain.workers.dev/pwa-maskable-512x512.png",
+  "iconUrl": "https://shopping-ai.hasimabd13.workers.dev/pwa-512x512.png",
+  "maskableIconUrl": "https://shopping-ai.hasimabd13.workers.dev/pwa-maskable-512x512.png",
   "monochromeIconUrl": "",
   "splashScreenFadeOutDuration": 300,
   "signingKey": {
@@ -25,7 +25,7 @@
   "appVersionName": "1.0.0",
   "shortcuts": [],
   "generatorApp": "bubblewrap-cli",
-  "webManifestUrl": "https://shopping-hisab.your-subdomain.workers.dev/manifest.webmanifest",
+  "webManifestUrl": "https://shopping-ai.hasimabd13.workers.dev/manifest.webmanifest",
   "fallbackType": "customtabs",
   "features": {},
   "alphaDependencies": {
@@ -34,7 +34,7 @@
   "enableSiteSettingsShortcut": true,
   "isChromeOSOnly": false,
   "isMetaQuest": false,
-  "fullScopeUrl": "https://shopping-hisab.your-subdomain.workers.dev/",
+  "fullScopeUrl": "https://shopping-ai.hasimabd13.workers.dev/",
   "minSdkVersion": 21,
   "orientation": "portrait",
   "fingerprints": [],

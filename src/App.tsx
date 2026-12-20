@@ -14,18 +14,18 @@ import {
   type ShoppingSession,
   type UserProfile,
 } from './types';
-import { auth, googleProvider, testConnection } from './lib/firebase';
+import { auth, googleProvider, hasFirestoreBackend, testConnection } from './lib/firebase';
 import {
   type DeletedTripSnapshot,
   fetchBills,
   fetchEstimateVersions,
   fetchItems,
+  fetchLegacyUserProfile,
   fetchLists,
   fetchLocalQuotes,
   fetchPriceHistory,
   fetchSessionPurchases,
   fetchSessions,
-  getOrCreateUserProfile,
 } from './lib/db';
 import {
   clearDriveToken,
@@ -561,49 +561,75 @@ export default function App() {
         let merged = mergeWorkspaceSnapshots(currentSnap, driveSnap);
 
         // 2. One-time optional import from legacy Firestore ONLY when both IDB & Drive have no data yet
-        if (!isWorkspaceNonEmpty(merged) && !merged?.profile?.postalCode && navigator.onLine) {
-          const [profRes, listsRes, itemsRes, sessRes, billsRes, phRes, lqRes, estRes] =
-            await Promise.allSettled([
-              getOrCreateUserProfile(u),
+        const legacyFlagKey = `hisab_legacy_checked_${requestUid}`;
+        const alreadyCheckedLegacy =
+          typeof localStorage !== 'undefined' && localStorage.getItem(legacyFlagKey) === '1';
+
+        if (
+          hasFirestoreBackend &&
+          !isWorkspaceNonEmpty(merged) &&
+          !merged?.profile?.postalCode &&
+          navigator.onLine &&
+          !alreadyCheckedLegacy
+        ) {
+          try {
+            const [profRes, listsRes] = await Promise.allSettled([
+              fetchLegacyUserProfile(requestUid),
               fetchLists(requestUid),
-              fetchItems(requestUid),
-              fetchSessions(requestUid),
-              fetchBills(requestUid),
-              fetchPriceHistory(requestUid),
-              fetchLocalQuotes(requestUid),
-              fetchEstimateVersions(requestUid),
             ]);
-          if (activeUidRef.current !== requestUid) return;
+            if (activeUidRef.current !== requestUid) return;
 
-          const legacyProf: UserProfile =
-            profRes.status === 'fulfilled'
-              ? profRes.value
-              : {
-                  ownerId: u.uid,
-                  displayName: u.displayName || u.email?.split('@')[0] || 'Household',
-                  email: u.email || '',
-                  photoURL: u.photoURL || '',
-                  currency: 'INR',
-                  preferredUnits: 'metric',
-                  language: 'en',
-                  theme: 'light',
-                  monthlyBudget: 12000,
-                  defaultShop: '',
-                };
+            const legacyProfDoc = profRes.status === 'fulfilled' ? profRes.value : null;
+            const legacyLists = listsRes.status === 'fulfilled' ? listsRes.value : [];
 
-          const legacySnap = buildWorkspaceSnapshot({
-            userEmail: u.email || '',
-            profile: legacyProf,
-            lists: listsRes.status === 'fulfilled' ? listsRes.value : [],
-            items: itemsRes.status === 'fulfilled' ? itemsRes.value : [],
-            sessions: sessRes.status === 'fulfilled' ? sessRes.value : [],
-            bills: billsRes.status === 'fulfilled' ? billsRes.value : [],
-            priceHistory: phRes.status === 'fulfilled' ? phRes.value : [],
-            localQuotes: lqRes.status === 'fulfilled' ? lqRes.value : [],
-            estimateVersions: estRes.status === 'fulfilled' ? estRes.value : [],
-            purchasesBySession: {},
-          });
-          merged = mergeWorkspaceSnapshots(merged, legacySnap);
+            if (legacyProfDoc || legacyLists.length > 0) {
+              const [itemsRes, sessRes, billsRes, phRes, lqRes, estRes] = await Promise.allSettled([
+                fetchItems(requestUid),
+                fetchSessions(requestUid),
+                fetchBills(requestUid),
+                fetchPriceHistory(requestUid),
+                fetchLocalQuotes(requestUid),
+                fetchEstimateVersions(requestUid),
+              ]);
+              if (activeUidRef.current !== requestUid) return;
+
+              const legacyProf: UserProfile = legacyProfDoc || {
+                ownerId: u.uid,
+                displayName: u.displayName || u.email?.split('@')[0] || 'Household',
+                email: u.email || '',
+                photoURL: u.photoURL || '',
+                currency: 'INR',
+                preferredUnits: 'metric',
+                language: 'en',
+                theme: 'light',
+                monthlyBudget: 12000,
+                defaultShop: '',
+              };
+
+              const legacySnap = buildWorkspaceSnapshot({
+                userEmail: u.email || '',
+                profile: legacyProf,
+                lists: legacyLists,
+                items: itemsRes.status === 'fulfilled' ? itemsRes.value : [],
+                sessions: sessRes.status === 'fulfilled' ? sessRes.value : [],
+                bills: billsRes.status === 'fulfilled' ? billsRes.value : [],
+                priceHistory: phRes.status === 'fulfilled' ? phRes.value : [],
+                localQuotes: lqRes.status === 'fulfilled' ? lqRes.value : [],
+                estimateVersions: estRes.status === 'fulfilled' ? estRes.value : [],
+                purchasesBySession: {},
+              });
+              merged = mergeWorkspaceSnapshots(merged, legacySnap);
+            }
+            if (
+              typeof localStorage !== 'undefined' &&
+              profRes.status === 'fulfilled' &&
+              listsRes.status === 'fulfilled'
+            ) {
+              localStorage.setItem(legacyFlagKey, '1');
+            }
+          } catch {
+            // Optional legacy Firestore migration failed or offline; proceed cleanly with IDB + Drive
+          }
         }
 
         if (!merged) {
@@ -1591,7 +1617,7 @@ export default function App() {
   const handleLoadPurchases = async (sessionId: string): Promise<ActualPurchase[]> => {
     const cached = purchasesBySessionRef.current[sessionId];
     if (cached) return cached;
-    if (user && navigator.onLine) {
+    if (hasFirestoreBackend && user && navigator.onLine) {
       try {
         const fetched = await fetchSessionPurchases(user.uid, sessionId);
         if (fetched.length > 0) {

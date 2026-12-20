@@ -1,12 +1,39 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { doc, getDocFromServer, initializeFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
+const USER_PRODUCTION_FIREBASE_CONFIG = {
+  apiKey: 'AIzaSyBg8ijY4wQxUe7_NdSEiPMcWTx8qt57uN8',
+  authDomain: 'shopping-hisab-f5002.firebaseapp.com',
+  projectId: 'shopping-hisab-f5002',
+  storageBucket: 'shopping-hisab-f5002.firebasestorage.app',
+  messagingSenderId: '1001878062237',
+  appId: '1:1001878062237:web:b741c510ffbd555b644074',
+  firestoreDatabaseId: '',
+};
 
-// Pass explicit firestoreDatabaseId from the provisioned applet config
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const isPreviewHost =
+  typeof window !== 'undefined' &&
+  (window.location.hostname.endsWith('.run.app') ||
+    window.location.hostname === 'localhost' ||
+    window.location.hostname === '127.0.0.1');
+
+const activeFirebaseConfig = isPreviewHost
+  ? firebaseConfig
+  : USER_PRODUCTION_FIREBASE_CONFIG;
+
+export const hasFirestoreBackend = Boolean(activeFirebaseConfig.firestoreDatabaseId);
+
+const app = initializeApp(activeFirebaseConfig);
+
+// Pass explicit firestoreDatabaseId when backed by Firestore;
+// force long polling so mobile NATs, Cloudflare proxies, and iframes do not fail WebChannel with [code=unavailable].
+export const db = initializeFirestore(
+  app,
+  { experimentalForceLongPolling: true },
+  activeFirebaseConfig.firestoreDatabaseId || undefined,
+);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.addScope('https://www.googleapis.com/auth/drive.file');
@@ -65,6 +92,8 @@ export function handleFirestoreError(
 }
 
 export async function testConnection(): Promise<void> {
+  if (!hasFirestoreBackend) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
