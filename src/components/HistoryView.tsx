@@ -41,6 +41,7 @@ import { formatDateShort, formatINR } from '../lib/units';
 import { fromPaise, reconcileBillPaise } from '../lib/money';
 import { validateSavedBillMath } from '../lib/billMath';
 import { compareActualPurchases } from '../lib/itemComparison';
+import { computePriceInsights } from '../lib/priceInsights';
 import { buildSessionReportInput } from '../lib/shareList';
 import { getLocalReceiptImage } from '../lib/storage';
 import { ItemComparisonPanel } from './ItemComparisonPanel';
@@ -82,17 +83,20 @@ interface HistoryViewProps {
   onRequestDeleteTrip?: (trip: ShoppingSession) => void;
   recentlyDeletedTrips?: DeletedTripSnapshot[];
   onRestoreTrip?: (snapshot: DeletedTripSnapshot) => Promise<void>;
+  onReuseTrip?: (trip: ShoppingSession) => Promise<void>;
   onOpenScanner: () => void;
   onLogExport: (kind: 'export_csv' | 'export_pdf', summary: string) => Promise<void>;
   initialSelectedSession?: ShoppingSession | null;
   onClearSelectedSession?: () => void;
+  onTabChange?: (tab: HistoryTab) => void;
+  onSelectedSessionChange?: (session: ShoppingSession | null) => void;
   whatsappContacts?: WhatsAppContact[];
   onAddWhatsAppContact?: (input: { name: string; phone: string }) => void;
   onDeleteWhatsAppContact?: (id: string) => void;
   onNotify?: (msg: string) => void;
 }
 
-type HistoryTab = 'trips' | 'prices' | 'bills';
+export type HistoryTab = 'trips' | 'prices' | 'bills';
 
 export const HistoryView: React.FC<HistoryViewProps> = ({
   completedSessions,
@@ -110,10 +114,13 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   onRequestDeleteTrip,
   recentlyDeletedTrips = [],
   onRestoreTrip,
+  onReuseTrip,
   onOpenScanner,
   onLogExport,
   initialSelectedSession,
   onClearSelectedSession,
+  onTabChange,
+  onSelectedSessionChange,
   whatsappContacts = [],
   onAddWhatsAppContact,
   onDeleteWhatsAppContact,
@@ -145,6 +152,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const [tripsShareOpen, setTripsShareOpen] = useState(false);
   const [billsShareOpen, setBillsShareOpen] = useState(false);
   const [selectedPriceKey, setSelectedPriceKey] = useState<string>('');
+  const [priceFilter, setPriceFilter] = useState<'all' | 'jumps' | 'deals'>('all');
+  const [reusingTripId, setReusingTripId] = useState<string | null>(null);
   const [receiptPreview, setReceiptPreview] = useState<{
     bill: Bill;
     url: string | null;
@@ -159,6 +168,14 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       setTab('trips');
     }
   }, [initialSelectedSession]);
+
+  useEffect(() => {
+    onTabChange?.(tab);
+  }, [tab, onTabChange]);
+
+  useEffect(() => {
+    onSelectedSessionChange?.(selectedSession);
+  }, [selectedSession, onSelectedSessionChange]);
 
   useEffect(() => {
     if (!selectedSession) return;
@@ -264,8 +281,20 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       .sort((a, b) => b.entries.length - a.entries.length || a.itemName.localeCompare(b.itemName));
   }, [priceHistory, search]);
 
+  const priceInsights = useMemo(() => computePriceInsights(priceHistory), [priceHistory]);
+
+  const visiblePriceGroups = useMemo(() => {
+    if (priceFilter === 'jumps') {
+      return priceGroups.filter((g) => priceInsights.jumpGroupKeys.has(g.groupKey));
+    }
+    if (priceFilter === 'deals') {
+      return priceGroups.filter((g) => priceInsights.multiShopDealKeys.has(g.groupKey));
+    }
+    return priceGroups;
+  }, [priceGroups, priceFilter, priceInsights]);
+
   const activePriceGroup =
-    priceGroups.find((g) => g.groupKey === selectedPriceKey) || priceGroups[0] || null;
+    visiblePriceGroups.find((g) => g.groupKey === selectedPriceKey) || visiblePriceGroups[0] || null;
 
   const openReceiptPreview = async (bill: Bill) => {
     setReceiptPreview({ bill, url: null, source: 'none', loading: true });
@@ -358,6 +387,28 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                 <span>Share &amp; Download</span>
                 <Download className="w-3.5 h-3.5 shrink-0" />
               </button>
+              {onReuseTrip && (
+                <button
+                  type="button"
+                  disabled={reusingTripId === selectedSession.id}
+                  onClick={async () => {
+                    setReusingTripId(selectedSession.id);
+                    try {
+                      await onReuseTrip(selectedSession);
+                    } finally {
+                      setReusingTripId(null);
+                    }
+                  }}
+                  className="min-h-[42px] px-3.5 rounded-xl bg-[#0A5C48]/10 hover:bg-[#0A5C48]/16 dark:bg-[#5FD1B6]/15 text-[#0A5C48] dark:text-[#5FD1B6] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50"
+                >
+                  {reusingTripId === selectedSession.id ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  )}
+                  Reuse trip
+                </button>
+              )}
               {onRequestDeleteTrip && (
                 <button
                   type="button"
@@ -494,42 +545,41 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
           ))}
         </div>
 
-        <div className="flex flex-wrap gap-2">
-          {tab === 'trips' && filteredSessions.length > 0 && (
+        {tab === 'trips' && !selectedSession && (
+          <div className="flex flex-wrap gap-2">
             <button
               type="button"
               onClick={() => setTripsShareOpen(true)}
-              className="min-h-[42px] px-4 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm cursor-pointer whitespace-nowrap transition-colors"
+              className="min-h-[42px] px-3.5 rounded-xl bg-white dark:bg-[#151C25] hover:bg-[#F4F6F9] dark:hover:bg-[#1B2430] text-[#111827] dark:text-[#F3F6FA] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-sm transition-colors whitespace-nowrap"
             >
-              <Share2 className="w-3.5 h-3.5 shrink-0" />
+              <Share2 className="w-3.5 h-3.5 text-[#0A5C48] dark:text-[#5FD1B6] shrink-0" />
               <span>Share &amp; Download</span>
-              <Download className="w-3.5 h-3.5 shrink-0" />
+              <Download className="w-3.5 h-3.5 text-[#0A5C48] dark:text-[#5FD1B6] shrink-0" />
             </button>
-          )}
-          {tab === 'bills' && (
-            <>
-              <button
-                type="button"
-                onClick={onOpenScanner}
-                className="min-h-[42px] px-3.5 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-              >
-                <ScanLine className="w-3.5 h-3.5" />
-                Scan bill
-              </button>
-              {bills.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setBillsShareOpen(true)}
-                  className="min-h-[42px] px-4 rounded-xl bg-white dark:bg-[#151C25] text-[#0A5C48] dark:text-[#5FD1B6] text-xs font-bold inline-flex items-center gap-1.5 shadow-sm cursor-pointer whitespace-nowrap hover:bg-[#F4F6F9] dark:hover:bg-[#1B2430] transition-colors"
-                >
-                  <Share2 className="w-3.5 h-3.5 shrink-0" />
-                  <span>Share &amp; Download</span>
-                  <Download className="w-3.5 h-3.5 shrink-0" />
-                </button>
-              )}
-            </>
-          )}
-        </div>
+          </div>
+        )}
+
+        {tab === 'bills' && (
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setBillsShareOpen(true)}
+              className="min-h-[42px] px-3.5 rounded-xl bg-white dark:bg-[#151C25] hover:bg-[#F4F6F9] dark:hover:bg-[#1B2430] text-[#111827] dark:text-[#F3F6FA] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-sm transition-colors whitespace-nowrap"
+            >
+              <Share2 className="w-3.5 h-3.5 text-[#0A5C48] dark:text-[#5FD1B6] shrink-0" />
+              <span>Share &amp; Download</span>
+              <Download className="w-3.5 h-3.5 text-[#0A5C48] dark:text-[#5FD1B6] shrink-0" />
+            </button>
+            <button
+              type="button"
+              onClick={onOpenScanner}
+              className="min-h-[42px] px-3.5 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <ScanLine className="w-3.5 h-3.5" />
+              Scan bill
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Search & filters */}
@@ -651,6 +701,30 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                       </p>
                     </div>
                   </button>
+                  {onReuseTrip && (
+                    <button
+                      type="button"
+                      disabled={reusingTripId === trip.id}
+                      onClick={async () => {
+                        setReusingTripId(trip.id);
+                        try {
+                          await onReuseTrip(trip);
+                        } finally {
+                          setReusingTripId(null);
+                        }
+                      }}
+                      title="Reuse items in a new trip"
+                      aria-label={`Reuse trip ${trip.title}`}
+                      className="min-h-[38px] px-2.5 rounded-xl flex items-center justify-center gap-1 text-xs font-semibold text-[#0A5C48] dark:text-[#5FD1B6] hover:bg-[#0A5C48]/10 dark:hover:bg-[#5FD1B6]/15 shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      {reusingTripId === trip.id ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <RotateCcw className="w-3.5 h-3.5" />
+                      )}
+                      <span className="hidden sm:inline">Reuse</span>
+                    </button>
+                  )}
                   {onRequestDeleteTrip && (
                     <button
                       type="button"
@@ -678,43 +752,80 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-            <div className="lg:col-span-5 bg-white dark:bg-[#151C25] rounded-3xl shadow-sm divide-y divide-[#111827]/6 dark:divide-white/8 overflow-hidden">
-              {priceGroups.map((g) => {
-                const selected = activePriceGroup?.groupKey === g.groupKey;
-                const diff = g.previous !== null ? g.latest - g.previous : 0;
-                return (
-                  <button
-                    key={g.groupKey}
-                    type="button"
-                    onClick={() => setSelectedPriceKey(g.groupKey)}
-                    className={`w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer ${
-                      selected ? 'bg-[#0A5C48]/8 dark:bg-[#5FD1B6]/10' : 'hover:bg-[#F4F6F9]/60 dark:hover:bg-white/5'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold truncate">{g.itemName}</p>
-                      <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] truncate">
-                        {g.category} · {g.entries.length} record{g.entries.length === 1 ? '' : 's'}
-                      </p>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <p className="text-sm font-bold tabular-nums">
-                        {formatINR(g.latest)}/{g.baseUnit}
-                      </p>
-                      {g.previous !== null && (
-                        <p className={`text-xs inline-flex items-center gap-0.5 tabular-nums ${
-                          diff < 0 ? 'text-emerald-700 dark:text-emerald-400' : diff > 0 ? 'text-[#B94B12] dark:text-[#FFB48C]' : 'text-[#5B6472] dark:text-[#9CA7B5]'
-                        }`}>
-                          {diff < 0 ? <TrendingDown className="w-3 h-3" /> : diff > 0 ? <TrendingUp className="w-3 h-3" /> : <Minus className="w-3 h-3" />}
-                          {diff === 0 ? 'Same' : `${diff > 0 ? '+' : ''}${formatINR(diff)}`}
-                        </p>
-                      )}
-                    </div>
-                  </button>
-                );
-              })}
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-2">
+              {([
+                ['all', `All items (${priceGroups.length})`],
+                ['jumps', `Price jumps (${priceInsights.priceJumps.length})`],
+                ['deals', `Multi-shop deals (${priceInsights.cheapestDeals.length})`],
+              ] as const).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setPriceFilter(id)}
+                  className={`min-h-[38px] px-3.5 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                    priceFilter === id
+                      ? 'bg-[#0A5C48] text-white'
+                      : 'bg-white dark:bg-[#151C25] text-[#5B6472] dark:text-[#9CA7B5] shadow-sm'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
+
+            {visiblePriceGroups.length === 0 ? (
+              <div className="bg-white dark:bg-[#151C25] rounded-3xl p-8 shadow-sm text-center text-xs text-[#5B6472] dark:text-[#9CA7B5]">
+                No items match this filter yet.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                <div className="lg:col-span-5 bg-white dark:bg-[#151C25] rounded-3xl shadow-sm divide-y divide-[#111827]/6 dark:divide-white/8 overflow-hidden">
+                  {visiblePriceGroups.map((g) => {
+                    const selected = activePriceGroup?.groupKey === g.groupKey;
+                    const diff = g.previous !== null ? g.latest - g.previous : 0;
+                    const hasJump = priceInsights.jumpGroupKeys.has(g.groupKey);
+                    const bestShop = g.shopComparison.length >= 2 ? g.shopComparison[0] : null;
+                    return (
+                      <button
+                        key={g.groupKey}
+                        type="button"
+                        onClick={() => setSelectedPriceKey(g.groupKey)}
+                        className={`w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer ${
+                          selected ? 'bg-[#0A5C48]/8 dark:bg-[#5FD1B6]/10' : 'hover:bg-[#F4F6F9]/60 dark:hover:bg-white/5'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="text-sm font-semibold truncate">{g.itemName}</p>
+                            {hasJump && (
+                              <span className="px-1.5 py-0.5 rounded bg-[#E05A16]/15 text-[#B94B12] dark:text-[#FFB48C] text-[10px] font-bold">
+                                Jump
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] truncate">
+                            {g.category} · {g.entries.length} record{g.entries.length === 1 ? '' : 's'}
+                            {bestShop ? ` · Best: ${bestShop.shop}` : ''}
+                          </p>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <p className="text-sm font-bold tabular-nums">
+                            {formatINR(g.latest)}/{g.baseUnit}
+                          </p>
+                          {g.previous !== null && (
+                            <p className={`text-xs inline-flex items-center gap-0.5 tabular-nums ${
+                              diff < 0 ? 'text-emerald-700 dark:text-emerald-400' : diff > 0 ? 'text-[#B94B12] dark:text-[#FFB48C]' : 'text-[#5B6472] dark:text-[#9CA7B5]'
+                            }`}>
+                              {diff < 0 ? <TrendingDown className="w-3 h-3" /> : diff > 0 ? <TrendingUp className="w-3 h-3" /> : <Minus className="w-3 h-3" />}
+                              {diff === 0 ? 'Same' : `${diff > 0 ? '+' : ''}${formatINR(diff)}`}
+                            </p>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
 
             {activePriceGroup && (
               <div className="lg:col-span-7 super-card rounded-3xl p-6 space-y-5">
@@ -765,14 +876,23 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                 <div>
                   <h4 className="text-xs font-semibold text-[#5B6472] dark:text-[#9CA7B5] mb-2">Shop comparison</h4>
                   <div className="space-y-2">
-                    {activePriceGroup.shopComparison.map((sc) => (
+                    {activePriceGroup.shopComparison.map((sc, idx) => (
                       <div key={sc.shop} className="flex items-center justify-between text-sm py-1.5 border-b border-[#111827]/6 dark:border-white/8 last:border-0">
-                        <span>{sc.shop} ({sc.count}x)</span>
-                        <span className="font-bold tabular-nums">{formatINR(sc.avgPrice)}/{activePriceGroup.baseUnit}</span>
+                        <span className="flex items-center gap-2 min-w-0">
+                          <span className="truncate">{sc.shop} ({sc.count}x)</span>
+                          {idx === 0 && activePriceGroup.shopComparison.length > 1 && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 text-[10px] font-bold shrink-0">
+                              Cheapest
+                            </span>
+                          )}
+                        </span>
+                        <span className="font-bold tabular-nums shrink-0">{formatINR(sc.avgPrice)}/{activePriceGroup.baseUnit}</span>
                       </div>
                     ))}
                   </div>
                 </div>
+              </div>
+            )}
               </div>
             )}
           </div>
@@ -1282,39 +1402,44 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         </div>
       )}
 
-      <ShareListSheet
-        open={tripsShareOpen}
-        onClose={() => setTripsShareOpen(false)}
-        title="Shopping History Report"
-        mode="trips_report"
-        tripsReport={{
-          title: 'Shopping History Report',
-          sessions: filteredSessions,
-          purchasesBySession: purchasesCache,
-        }}
-        contacts={whatsappContacts}
-        onAddContact={onAddWhatsAppContact}
-        onDeleteContact={onDeleteWhatsAppContact}
-        onLoadPurchases={onLoadPurchases}
-        onLogExport={onLogExport}
-        onCopied={onNotify}
-      />
+      {tripsShareOpen && (
+        <ShareListSheet
+          open={tripsShareOpen}
+          onClose={() => setTripsShareOpen(false)}
+          title="Completed Trips History"
+          mode="trips_report"
+          tripsReport={{
+            title: 'Completed Trips History',
+            sessions: filteredSessions,
+            purchasesBySession: purchasesCache,
+          }}
+          contacts={whatsappContacts}
+          onAddContact={onAddWhatsAppContact}
+          onDeleteContact={onDeleteWhatsAppContact}
+          onLoadPurchases={onLoadPurchases}
+          onLogExport={onLogExport}
+          onCopied={onNotify}
+        />
+      )}
 
-      <ShareListSheet
-        open={billsShareOpen}
-        onClose={() => setBillsShareOpen(false)}
-        title="Bills & Receipts Report"
-        mode="bills_report"
-        billsReport={{
-          title: 'Bills & Receipts Report',
-          bills,
-        }}
-        contacts={whatsappContacts}
-        onAddContact={onAddWhatsAppContact}
-        onDeleteContact={onDeleteWhatsAppContact}
-        onLogExport={onLogExport}
-        onCopied={onNotify}
-      />
+      {billsShareOpen && (
+        <ShareListSheet
+          open={billsShareOpen}
+          onClose={() => setBillsShareOpen(false)}
+          title="Scanned Bills Ledger"
+          mode="bills_report"
+          billsReport={{
+            title: 'Scanned Bills Ledger',
+            bills,
+          }}
+          contacts={whatsappContacts}
+          onAddContact={onAddWhatsAppContact}
+          onDeleteContact={onDeleteWhatsAppContact}
+          onLoadPurchases={onLoadPurchases}
+          onLogExport={onLogExport}
+          onCopied={onNotify}
+        />
+      )}
     </div>
   );
 };

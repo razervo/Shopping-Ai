@@ -24,6 +24,7 @@ import {
   Download,
   Minus,
   Bell,
+  Search,
 } from 'lucide-react';
 import {
   BILL_STATUS_LABELS,
@@ -49,6 +50,7 @@ import {
 import { convertUnitPrice, formatDateShort, formatINR, guessCategory, makeItemKey, todayISO } from '../lib/units';
 import { computeTripAccountingPaise, fromPaise } from '../lib/money';
 import { estimatePricesWithAI } from '../lib/api';
+import { computePriceInsights } from '../lib/priceInsights';
 import {
   canEnterStage,
   computeItemsSignature,
@@ -73,7 +75,7 @@ import { PriceComparisonPanel } from './PriceComparisonPanel';
 import { ItemComparisonPanel } from './ItemComparisonPanel';
 import { StatusBadge } from './StatusBadge';
 import { CoachTipBanner } from './CoachTipBanner';
-import { ShareListSheet, type ShareSourceMode } from './ShareListSheet';
+import { ShareListSheet } from './ShareListSheet';
 import { RunningLowReminderModal } from './RunningLowReminderModal';
 import { buildSessionReportInput, fromShoppingItems } from '../lib/shareList';
 import {
@@ -282,7 +284,7 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
   const [showCreateTrip, setShowCreateTrip] = useState<boolean>(false);
   const [showCompare, setShowCompare] = useState<boolean>(false);
   const [shareSheetOpen, setShareSheetOpen] = useState<boolean>(false);
-  const [shareSheetMode, setShareSheetMode] = useState<ShareSourceMode>('list');
+  const [shareSheetMode, setShareSheetMode] = useState<'list' | 'estimate' | 'completed_trip'>('list');
   const [queuedPantryIds, setQueuedPantryIds] = useState<string[]>([]);
   const [pantryReminderOpen, setPantryReminderOpen] = useState<boolean>(false);
   const [pantryReminderHandled, setPantryReminderHandled] = useState<boolean>(false);
@@ -336,12 +338,24 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
 
   // Stage 3 Shop state
   const [expandedShopItemId, setExpandedShopItemId] = useState<string | null>(null);
+  const [shopFilter, setShopFilter] = useState<'all' | 'pending' | 'bought'>('all');
+  const [shopQuery, setShopQuery] = useState('');
+  const [swipeState, setSwipeState] = useState<{
+    id: string;
+    startX: number;
+    startY: number;
+    dx: number;
+    locked: boolean;
+  } | null>(null);
+  const [markingAllPending, setMarkingAllPending] = useState(false);
   const [showExtraItemForm, setShowExtraItemForm] = useState(false);
   const [extraName, setExtraName] = useState('');
   const [extraQty, setExtraQty] = useState('1');
   const [extraUnit, setExtraUnit] = useState('piece');
   const [extraAmount, setExtraAmount] = useState('');
   const [extraShop, setExtraShop] = useState(defaultShop || '');
+
+  const priceInsights = useMemo(() => computePriceInsights(priceHistory), [priceHistory]);
 
   // Stage 4 Bills & Finish state
   const [manualAdjustedTotal, setManualAdjustedTotal] = useState('');
@@ -1882,10 +1896,11 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                 setShareSheetMode('list');
                 setShareSheetOpen(true);
               }}
-              className="min-h-[40px] px-3.5 rounded-xl super-card hover:bg-[#F4F6F9] dark:hover:bg-[#1B2430] text-[#111827] dark:text-[#F3F6FA] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+              className="min-h-[42px] px-3.5 rounded-xl super-card hover:bg-[#F4F6F9] dark:hover:bg-[#1B2430] text-[#111827] dark:text-[#F3F6FA] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
             >
               <Share2 className="w-3.5 h-3.5 text-[#0A5C48] dark:text-[#5FD1B6] shrink-0" />
-              Share
+              <span>Share &amp; Download</span>
+              <Download className="w-3.5 h-3.5 text-[#0A5C48] dark:text-[#5FD1B6] shrink-0" />
             </button>
           </div>
 
@@ -2812,11 +2827,11 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                   setShareSheetMode('estimate');
                   setShareSheetOpen(true);
                 }}
-                className="min-h-[42px] px-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-xs font-bold text-[#0A5C48] dark:text-[#5FD1B6] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+                className="min-h-[42px] px-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-xs font-bold text-[#111827] dark:text-[#F3F6FA] inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
               >
-                <Share2 className="w-3.5 h-3.5 shrink-0" />
+                <Share2 className="w-3.5 h-3.5 text-[#0A5C48] dark:text-[#5FD1B6]" />
                 <span>Share &amp; Download</span>
-                <Download className="w-3.5 h-3.5 shrink-0" />
+                <Download className="w-3.5 h-3.5 text-[#0A5C48] dark:text-[#5FD1B6]" />
               </button>
             </div>
 
@@ -3236,92 +3251,328 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
             </form>
           )}
 
-          {/* Checklist rows */}
-          <div className="super-card rounded-3xl divide-y divide-[#111827]/6 dark:divide-white/8 overflow-hidden">
-            {tripItems.map((item) => {
-              const pCheck = validateItemPurchase(item, matchedBillIds);
-              const bought = isBoughtStatus(item.status);
-              const expanded = expandedShopItemId === item.id || (!pCheck.valid && item.status !== 'pending');
-              return (
-                <div key={item.id} className="p-4 space-y-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="text-sm font-bold">
-                        {item.name}
-                        {item.substituteName ? ` → ${item.substituteName}` : ''}
-                      </p>
-                      <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                        <span className="text-xs text-[#5B6472] dark:text-[#9CA7B5] tabular-nums">
-                          Plan {item.quantity} {item.unit} · Est. {formatINR(item.estimatedTotal)}
-                        </span>
-                        <StatusBadge
-                          tone={getItemStatusTone(item.status, !pCheck.valid && item.status !== 'pending')}
-                          label={ITEM_STATUS_LABELS[item.status]}
-                          iconVariant={!pCheck.valid && item.status !== 'pending' ? 'alert' : 'default'}
-                        />
-                      </div>
-                      {!pCheck.valid && item.status !== 'pending' && pCheck.reason && (
-                        <p className="text-xs font-semibold text-amber-900 dark:text-amber-200 mt-1">
-                          {pCheck.reason}
-                        </p>
-                      )}
-                    </div>
-                    <div className="text-right shrink-0">
-                      <p className="text-sm font-extrabold tabular-nums">
-                        {bought ? formatINR(item.actualTotal) : '—'}
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => setExpandedShopItemId(expandedShopItemId === item.id ? null : item.id)}
-                        className="text-xs font-semibold text-[#0A5C48] dark:text-[#5FD1B6] mt-0.5 cursor-pointer"
-                      >
-                        {expanded ? 'Hide' : 'Update'}
-                      </button>
-                    </div>
-                  </div>
+          {/* Aisle filter, instant search, and 1-tap / swipe-to-buy controls */}
+          {(() => {
+            const q = shopQuery.trim().toLowerCase();
+            const pendingList = tripItems.filter((i) => i.status === 'pending');
+            const boughtList = tripItems.filter((i) => isBoughtStatus(i.status));
+            const pricedPending = pendingList.filter((i) => i.estimatedTotal > 0);
+            const filteredShopItems = [...tripItems]
+              .filter((item) => {
+                if (shopFilter === 'pending' && item.status !== 'pending') return false;
+                if (shopFilter === 'bought' && !isBoughtStatus(item.status)) return false;
+                if (q) {
+                  const hay = `${item.name} ${item.brand || ''} ${item.category || ''} ${item.substituteName || ''}`.toLowerCase();
+                  if (!hay.includes(q)) return false;
+                }
+                return true;
+              })
+              .sort((a, b) => {
+                const aPend = a.status === 'pending' ? 0 : 1;
+                const bPend = b.status === 'pending' ? 0 : 1;
+                return aPend - bPend;
+              });
 
-                  {/* Quick status buttons */}
-                  <div className="flex flex-wrap gap-1.5">
-                    {(
-                      [
-                        { id: 'purchased', label: 'Purchased' },
-                        { id: 'partial', label: 'Partial' },
-                        { id: 'unavailable', label: 'Unavailable' },
-                        { id: 'not_purchased', label: 'Not Purchased' },
-                        { id: 'substituted', label: 'Substitute' },
-                      ] as Array<{ id: ItemStatus; label: string }>
-                    ).map((opt) => (
+            const quickToggleBuy = async (item: ShoppingItem) => {
+              if (item.status === 'pending') {
+                const nextQty = item.quantity > 0 ? item.quantity : 1;
+                const nextTotal = item.estimatedTotal > 0 ? item.estimatedTotal : 0;
+                const nextUnit =
+                  item.estimatedUnitPrice > 0
+                    ? item.estimatedUnitPrice
+                    : nextQty > 0 && nextTotal > 0
+                      ? Number((nextTotal / nextQty).toFixed(2))
+                      : 0;
+                await onUpdateItemPurchase(item.id, {
+                  status: 'purchased',
+                  actualQuantity: nextQty,
+                  actualUnitPrice: nextUnit,
+                  actualTotal: nextTotal,
+                  shopName: item.shopName || defaultShop,
+                  substituteName: '',
+                  notes: item.notes,
+                  sessionId: activeSession.id,
+                });
+                if (nextTotal <= 0) {
+                  setExpandedShopItemId(item.id);
+                } else if (expandedShopItemId === item.id) {
+                  setExpandedShopItemId(null);
+                }
+                pulseSaved();
+              } else {
+                await onUpdateItemPurchase(item.id, {
+                  status: 'pending',
+                  actualQuantity: 0,
+                  actualUnitPrice: 0,
+                  actualTotal: 0,
+                  shopName: '',
+                  substituteName: '',
+                  notes: item.notes,
+                  sessionId: activeSession.id,
+                });
+                pulseSaved();
+              }
+            };
+
+            const handleMarkAllPricedPending = async () => {
+              if (pricedPending.length === 0 || markingAllPending) return;
+              setMarkingAllPending(true);
+              try {
+                for (const item of pricedPending) {
+                  const nextQty = item.quantity > 0 ? item.quantity : 1;
+                  const nextTotal = item.estimatedTotal;
+                  const nextUnit =
+                    item.estimatedUnitPrice > 0
+                      ? item.estimatedUnitPrice
+                      : nextQty > 0
+                        ? Number((nextTotal / nextQty).toFixed(2))
+                        : 0;
+                  await onUpdateItemPurchase(item.id, {
+                    status: 'purchased',
+                    actualQuantity: nextQty,
+                    actualUnitPrice: nextUnit,
+                    actualTotal: nextTotal,
+                    shopName: item.shopName || defaultShop,
+                    substituteName: '',
+                    notes: item.notes,
+                    sessionId: activeSession.id,
+                  });
+                }
+                pulseSaved();
+                onNotify?.(`Marked ${pricedPending.length} item${pricedPending.length === 1 ? '' : 's'} as purchased`);
+              } finally {
+                setMarkingAllPending(false);
+              }
+            };
+
+            return (
+              <div className="space-y-3">
+                <div className="super-card rounded-2xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {([
+                      ['all', `All (${tripItems.length})`],
+                      ['pending', `To buy (${pendingList.length})`],
+                      ['bought', `Bought (${boughtList.length})`],
+                    ] as const).map(([id, label]) => (
                       <button
-                        key={opt.id}
+                        key={id}
                         type="button"
-                        onClick={async () => {
-                          const needsPrice = isBoughtStatus(opt.id);
-                          const nextQty = needsPrice ? item.actualQuantity || item.quantity : 0;
-                          const nextTotal = needsPrice ? item.actualTotal || item.estimatedTotal : 0;
-                          const nextUnit = needsPrice && nextQty > 0 ? Number((nextTotal / nextQty).toFixed(2)) : 0;
-                          await onUpdateItemPurchase(item.id, {
-                            status: opt.id,
-                            actualQuantity: nextQty,
-                            actualUnitPrice: nextUnit,
-                            actualTotal: nextTotal,
-                            shopName: needsPrice ? item.shopName || defaultShop : '',
-                            substituteName: opt.id === 'substituted' ? item.substituteName : '',
-                            notes: item.notes,
-                            sessionId: activeSession.id,
-                          });
-                          if (needsPrice) setExpandedShopItemId(item.id);
-                          pulseSaved();
-                        }}
-                        className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold cursor-pointer ${
-                          item.status === opt.id
+                        onClick={() => setShopFilter(id)}
+                        className={`min-h-[36px] px-3 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                          shopFilter === id
                             ? 'bg-[#0A5C48] text-white'
-                            : 'bg-[#F4F6F9] dark:bg-[#0D1218] text-[#5B6472] dark:text-[#9CA7B5]'
+                            : 'bg-[#F4F6F9] dark:bg-[#0D1218] text-[#5B6472] dark:text-[#9CA7B5] hover:text-[#111827] dark:hover:text-white'
                         }`}
                       >
-                        {opt.label}
+                        {label}
                       </button>
                     ))}
                   </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative flex-1 sm:w-48">
+                      <Search className="w-3.5 h-3.5 text-[#5B6472] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={shopQuery}
+                        onChange={(e) => setShopQuery(e.target.value)}
+                        placeholder="Find item in aisle…"
+                        aria-label="Filter items in shop checklist"
+                        className="w-full min-h-[36px] pl-8 pr-3 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-xs font-medium focus:outline-none focus:ring-2 focus:ring-[#0A5C48]/30"
+                      />
+                    </div>
+                    {pricedPending.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => void handleMarkAllPricedPending()}
+                        disabled={markingAllPending}
+                        className="min-h-[36px] px-3 rounded-xl bg-[#0A5C48]/10 hover:bg-[#0A5C48]/16 text-[#0A5C48] dark:bg-[#5FD1B6]/15 dark:text-[#5FD1B6] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                      >
+                        {markingAllPending ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Check className="w-3.5 h-3.5" />
+                        )}
+                        Mark remaining ({pricedPending.length})
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {pendingList.length > 0 && (
+                  <p className="text-[11px] text-[#5B6472] dark:text-[#9CA7B5] px-1">
+                    Tip: Tap the circle or swipe right on an item to mark it bought instantly at its estimated price.
+                  </p>
+                )}
+
+                {/* Checklist rows */}
+                <div className="super-card rounded-3xl divide-y divide-[#111827]/6 dark:divide-white/8 overflow-hidden">
+                  {filteredShopItems.length === 0 ? (
+                    <div className="p-8 text-center text-xs text-[#5B6472] dark:text-[#9CA7B5]">
+                      No items match this filter.
+                    </div>
+                  ) : (
+                    filteredShopItems.map((item) => {
+                      const pCheck = validateItemPurchase(item, matchedBillIds);
+                      const bought = isBoughtStatus(item.status);
+                      const expanded = expandedShopItemId === item.id || (!pCheck.valid && item.status !== 'pending');
+                      const bestDeal = priceInsights.bestByItemKey.get(makeItemKey(item.name));
+                      const isSwiping = swipeState?.id === item.id && swipeState.dx > 0;
+                      const swipeOffset = isSwiping ? Math.min(84, swipeState.dx) : 0;
+
+                      return (
+                        <div
+                          key={item.id}
+                          className="relative overflow-hidden"
+                          onTouchStart={(e) => {
+                            if (e.touches.length !== 1) return;
+                            setSwipeState({
+                              id: item.id,
+                              startX: e.touches[0].clientX,
+                              startY: e.touches[0].clientY,
+                              dx: 0,
+                              locked: false,
+                            });
+                          }}
+                          onTouchMove={(e) => {
+                            if (!swipeState || swipeState.id !== item.id || e.touches.length !== 1) return;
+                            const rawDx = e.touches[0].clientX - swipeState.startX;
+                            const rawDy = e.touches[0].clientY - swipeState.startY;
+                            if (!swipeState.locked && Math.abs(rawDy) > Math.abs(rawDx) && Math.abs(rawDy) > 10) {
+                              setSwipeState(null);
+                              return;
+                            }
+                            if (rawDx > 10 && Math.abs(rawDx) > Math.abs(rawDy)) {
+                              setSwipeState((prev) =>
+                                prev && prev.id === item.id ? { ...prev, dx: rawDx, locked: true } : prev,
+                              );
+                            }
+                          }}
+                          onTouchEnd={() => {
+                            if (!swipeState || swipeState.id !== item.id) return;
+                            const finalDx = swipeState.dx;
+                            setSwipeState(null);
+                            if (finalDx >= 64 && item.status === 'pending') {
+                              void quickToggleBuy(item);
+                            }
+                          }}
+                        >
+                          {isSwiping && (
+                            <div
+                              aria-hidden="true"
+                              className="absolute inset-y-0 left-0 flex items-center pl-4 bg-[#0A5C48] text-white text-xs font-bold"
+                              style={{ width: `${Math.max(swipeOffset + 24, 72)}px` }}
+                            >
+                              <Check className="w-4 h-4 mr-1" />
+                              Bought
+                            </div>
+                          )}
+
+                          <div
+                            className={`relative bg-white dark:bg-[#151C25] p-4 space-y-3 transition-transform ${
+                              isSwiping ? 'duration-0' : 'duration-200'
+                            } ${bought ? 'bg-[#0A5C48]/[0.03] dark:bg-[#5FD1B6]/[0.03]' : ''}`}
+                            style={swipeOffset > 0 ? { transform: `translateX(${swipeOffset}px)` } : undefined}
+                          >
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="flex items-start gap-3 min-w-0">
+                                <button
+                                  type="button"
+                                  onClick={() => void quickToggleBuy(item)}
+                                  aria-label={bought ? `Mark ${item.name} pending` : `Mark ${item.name} bought`}
+                                  className={`mt-0.5 w-8 h-8 rounded-full flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                                    bought
+                                      ? 'bg-[#0A5C48] text-white shadow-sm'
+                                      : 'border-2 border-[#0A5C48]/35 text-transparent hover:border-[#0A5C48] hover:bg-[#0A5C48]/8'
+                                  }`}
+                                >
+                                  <Check className="w-4 h-4" />
+                                </button>
+                                <div className="min-w-0">
+                                  <p className={`text-sm font-bold ${bought ? 'line-through decoration-[#0A5C48]/50 text-[#5B6472] dark:text-[#9CA7B5]' : ''}`}>
+                                    {item.name}
+                                    {item.substituteName ? ` → ${item.substituteName}` : ''}
+                                  </p>
+                                  <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                    <span className="text-xs text-[#5B6472] dark:text-[#9CA7B5] tabular-nums">
+                                      Plan {item.quantity} {item.unit} · Est. {formatINR(item.estimatedTotal)}
+                                    </span>
+                                    <StatusBadge
+                                      tone={getItemStatusTone(item.status, !pCheck.valid && item.status !== 'pending')}
+                                      label={ITEM_STATUS_LABELS[item.status]}
+                                      iconVariant={!pCheck.valid && item.status !== 'pending' ? 'alert' : 'default'}
+                                    />
+                                    {item.status === 'pending' && bestDeal && (
+                                      <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 text-[11px] font-semibold tabular-nums">
+                                        Best: {formatINR(bestDeal.pricePerBaseUnit)}/{bestDeal.baseUnit} @ {bestDeal.shopName}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {!pCheck.valid && item.status !== 'pending' && pCheck.reason && (
+                                    <p className="text-xs font-semibold text-amber-900 dark:text-amber-200 mt-1">
+                                      {pCheck.reason}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="text-right shrink-0">
+                                <p className="text-sm font-extrabold tabular-nums">
+                                  {bought ? formatINR(item.actualTotal) : '—'}
+                                </p>
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedShopItemId(expandedShopItemId === item.id ? null : item.id)}
+                                  className="text-xs font-semibold text-[#0A5C48] dark:text-[#5FD1B6] mt-0.5 cursor-pointer"
+                                >
+                                  {expanded ? 'Hide' : 'Update'}
+                                </button>
+                              </div>
+                            </div>
+
+                            {/* Quick status buttons */}
+                            <div className="flex flex-wrap gap-1.5 pl-11">
+                              {(
+                                [
+                                  { id: 'purchased', label: 'Purchased' },
+                                  { id: 'partial', label: 'Partial' },
+                                  { id: 'unavailable', label: 'Unavailable' },
+                                  { id: 'not_purchased', label: 'Not Purchased' },
+                                  { id: 'substituted', label: 'Substitute' },
+                                ] as Array<{ id: ItemStatus; label: string }>
+                              ).map((opt) => (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  onClick={async () => {
+                                    const needsPrice = isBoughtStatus(opt.id);
+                                    const nextQty = needsPrice ? item.actualQuantity || item.quantity : 0;
+                                    const nextTotal = needsPrice ? item.actualTotal || item.estimatedTotal : 0;
+                                    const nextUnit = needsPrice && nextQty > 0 ? Number((nextTotal / nextQty).toFixed(2)) : 0;
+                                    await onUpdateItemPurchase(item.id, {
+                                      status: opt.id,
+                                      actualQuantity: nextQty,
+                                      actualUnitPrice: nextUnit,
+                                      actualTotal: nextTotal,
+                                      shopName: needsPrice ? item.shopName || defaultShop : '',
+                                      substituteName: opt.id === 'substituted' ? item.substituteName : '',
+                                      notes: item.notes,
+                                      sessionId: activeSession.id,
+                                    });
+                                    if (needsPrice && (opt.id !== 'purchased' || nextTotal <= 0)) {
+                                      setExpandedShopItemId(item.id);
+                                    }
+                                    pulseSaved();
+                                  }}
+                                  className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                                    item.status === opt.id
+                                      ? 'bg-[#0A5C48] text-white'
+                                      : 'bg-[#F4F6F9] dark:bg-[#0D1218] text-[#5B6472] dark:text-[#9CA7B5]'
+                                  }`}
+                                >
+                                  {opt.label}
+                                </button>
+                              ))}
+                            </div>
 
                   {expanded && bought && (
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-[#111827]/6 dark:border-white/8">
@@ -3432,10 +3683,15 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                       </div>
                     </div>
                   )}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
                 </div>
-              );
-            })}
-          </div>
+              </div>
+            );
+          })()}
 
           {!shopCheck.ready && shopCheck.message && (
             <p className="text-xs text-[#C24A0E] dark:text-[#FFB48C] px-1">
@@ -3514,18 +3770,6 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShareSheetMode('completed_trip');
-                    setShareSheetOpen(true);
-                  }}
-                  className="min-h-[42px] px-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-xs font-bold text-[#0A5C48] dark:text-[#5FD1B6] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
-                >
-                  <Share2 className="w-3.5 h-3.5 shrink-0" />
-                  <span>Share &amp; Download</span>
-                  <Download className="w-3.5 h-3.5 shrink-0" />
-                </button>
                 <button
                   type="button"
                   onClick={onOpenScanner}
@@ -3969,46 +4213,39 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
       <ShareListSheet
         open={shareSheetOpen}
         onClose={() => setShareSheetOpen(false)}
-        title={activeSession?.title || 'ShopMint Grocery List'}
+        title={
+          shareSheetMode === 'estimate'
+            ? `${activeSession?.title || 'Trip'} Estimate Report`
+            : activeSession?.title || 'ShopMint Grocery List'
+        }
         mode={shareSheetMode}
         items={fromShoppingItems(tripItems, lists)}
-        estimateReport={{
-          title: activeSession?.title || 'Grocery Trip',
-          tripDate: activeSession?.tripDate || todayISO(),
-          totalEstimated,
-          pricedCount: estimateCheck.pricedCount,
-          unpricedCount: estimateCheck.unpricedCount,
-          unavailableCount: estimateCheck.unavailableCount,
-          excludedCount: estimateCheck.excludedCount,
-          items: fromShoppingItems(tripItems, lists),
-        }}
-        completedReport={{
-          title: activeSession?.title || 'Grocery Trip',
-          tripDate: activeSession?.tripDate || todayISO(),
-          shopNames: Array.from(
-            new Set([
-              ...tripItems.map((i) => i.shopName.trim()).filter(Boolean),
-              ...sessionBills.map((b) => b.shopName.trim()).filter(Boolean),
-            ]),
-          ),
-          estimatedTotal: totalEstimated,
-          finalActualTotal: finalTotalToUse,
-          savingsOrOverspend: totalEstimated - finalTotalToUse,
-          purchasedCount: shopCheck.purchasedCount,
-          missedCount: Math.max(0, tripItems.length - shopCheck.purchasedCount),
-          billCount: sessionBills.length,
-          adjustmentNote,
-          liveItems: tripItems,
-          bills: sessionBills,
-          isFinal: false,
-        }}
+        estimateReport={
+          shareSheetMode === 'estimate' && activeSession
+            ? (() => {
+                const shareable = fromShoppingItems(tripItems, lists);
+                const priced = shareable.filter((i) => (i.estimatedTotal || 0) > 0);
+                const total = shareable.reduce((s, i) => s + (i.estimatedTotal || 0), 0);
+                return {
+                  title: activeSession.title || 'Trip Estimate',
+                  tripDate: activeSession.tripDate || todayISO(),
+                  totalEstimated: total,
+                  pricedCount: priced.length,
+                  unpricedCount: shareable.length - priced.length,
+                  unavailableCount: 0,
+                  excludedCount: 0,
+                  items: shareable,
+                };
+              })()
+            : undefined
+        }
         contacts={whatsappContacts}
         onAddContact={onAddWhatsAppContact}
         onDeleteContact={onDeleteWhatsAppContact}
         onLoadPurchases={onLoadPurchases}
         onLogExport={onLogExport}
-        showEstimateToggle
-        showRemainingToggle
+        showEstimateToggle={shareSheetMode === 'list'}
+        showRemainingToggle={shareSheetMode === 'list'}
         onCopied={onNotify}
       />
     </div>

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Home, ShoppingBasket, History, BarChart3, User } from 'lucide-react';
+import { Home, ShoppingBasket, History, BarChart3, User, Share2, Download } from 'lucide-react';
 import type { NavTab } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 import { BrandLogo, BrandWordmark } from './BrandLogo';
@@ -31,7 +31,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
 }) => {
   return (
     <>
-      {/* Desktop Top Bar — 3-zone contract: Wordmark | 5 Nav Links | Single Trip Action */}
+      {/* Desktop Top Bar — 3-zone contract: Wordmark | 5 Nav Links | Actions */}
       <header className="hidden lg:flex sticky top-0 z-30 h-16 bg-white/94 dark:bg-[#111720]/94 backdrop-blur-md border-b border-[#111827]/7 dark:border-white/8">
         <div className="max-w-7xl w-full mx-auto px-8 flex items-center justify-between gap-8">
           <button

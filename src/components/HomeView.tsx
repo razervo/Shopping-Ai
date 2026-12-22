@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowRight,
   ChevronRight,
+  Download,
   Plus,
   ReceiptText,
   Share2,
@@ -425,10 +426,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setShareOpen(true)}
-                    className="min-h-[40px] px-3.5 rounded-xl bg-white/85 dark:bg-[#120F0A] hover:bg-white dark:hover:bg-[#2C2315] border border-amber-300/70 dark:border-amber-500/30 text-amber-950 dark:text-amber-100 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+                    className="min-h-[42px] px-3.5 rounded-xl bg-white/90 dark:bg-[#120F0A] hover:bg-white dark:hover:bg-[#2C2315] border border-amber-300/70 dark:border-amber-500/30 text-amber-950 dark:text-amber-100 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
                   >
                     <Share2 className="w-3.5 h-3.5 text-amber-700 dark:text-amber-300 shrink-0" />
-                    Share note
+                    <span>Share &amp; Download</span>
+                    <Download className="w-3.5 h-3.5 text-amber-700 dark:text-amber-300 shrink-0" />
                   </button>
                 )}
                 {sortedNotes.length > 0 && onMovePantryQueueToTrip && (
@@ -750,7 +752,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
         contacts={whatsappContacts}
         onAddContact={onAddWhatsAppContact}
         onDeleteContact={onDeleteWhatsAppContact}
-        hideFileExports
         onCopied={onNotify}
       />
     </div>

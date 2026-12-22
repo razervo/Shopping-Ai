@@ -1,31 +1,64 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
   <defs>
-    <linearGradient id="smGrad" x1="6" y1="6" x2="58" y2="58" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#074335" />
-      <stop offset="52%" stop-color="#0A5C48" />
-      <stop offset="100%" stop-color="#119675" />
+    <radialGradient id="smBg" cx="32" cy="28" r="40" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0C5D49" />
+      <stop offset="55%" stop-color="#042E24" />
+      <stop offset="100%" stop-color="#01221B" />
+    </radialGradient>
+    <linearGradient id="smBag" x1="16" y1="22" x2="48" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#EFFFF9" />
+      <stop offset="52%" stop-color="#AEEFE0" />
+      <stop offset="100%" stop-color="#5FD1B6" />
+    </linearGradient>
+    <linearGradient id="smLeaf" x1="25" y1="10" x2="40" y2="25" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8EF3D9" />
+      <stop offset="100%" stop-color="#22B893" />
+    </linearGradient>
+    <linearGradient id="smRibbon" x1="19" y1="30" x2="44" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0A6B54" />
+      <stop offset="50%" stop-color="#19B58C" />
+      <stop offset="100%" stop-color="#084C3C" />
+    </linearGradient>
+    <linearGradient id="smGold" x1="43" y1="10" x2="55" y2="24" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF0A8" />
+      <stop offset="50%" stop-color="#FFD166" />
+      <stop offset="100%" stop-color="#E89A24" />
     </linearGradient>
   </defs>
-  <rect width="64" height="64" rx="16" fill="url(#smGrad)" />
+
+  <!-- Deep emerald rounded tile -->
+  <rect width="64" height="64" rx="16" fill="url(#smBg)" />
+
+  <!-- Arching leaf handle -->
   <path
-    d="M23 26.5L29 17.5M41 26.5L35 17.5"
-    stroke="#FFFFFF"
-    stroke-width="3.6"
+    d="M23.5 25.5C23.5 18 28.2 13 34 13C38.5 13 40.5 17 40.5 25.5"
+    stroke="#67DABF"
+    stroke-width="3.2"
     stroke-linecap="round"
   />
   <path
-    d="M15.5 26.5H48.5L44.2 44.5C43.7 46.6 41.8 48 39.7 48H24.3C22.2 48 20.3 46.6 19.8 44.5L15.5 26.5Z"
-    stroke="#FFFFFF"
+    d="M26 21C26 14.2 31.8 10.6 38.2 11.2C37.6 17.5 32.8 21.8 26 21Z"
+    fill="url(#smLeaf)"
+  />
+
+  <!-- Glossy mint shopping bag body -->
+  <path
+    d="M17.8 25C18.2 22.8 20.1 21.2 22.3 21.2H41.7C43.9 21.2 45.8 22.8 46.2 25L49 46.2C49.5 49.7 46.8 52.8 43.3 52.8H20.7C17.2 52.8 14.5 49.7 15 46.2L17.8 25Z"
+    fill="url(#smBag)"
+  />
+
+  <!-- SM ribbon fold inside bag -->
+  <path
+    d="M20 37.5L28.5 45.2C30.4 46.9 33.4 45.6 33.4 43V31.5C33.4 29.8 31.4 29 30.2 30.2L24.5 36.2L35.2 45.4C36.6 46.6 38.8 45.6 38.8 43.8V31.2L43.2 36.4"
+    stroke="url(#smRibbon)"
     stroke-width="3.4"
-    stroke-linejoin="round"
     stroke-linecap="round"
+    stroke-linejoin="round"
   />
+
+  <!-- Signature 4-point gold sparkle -->
   <path
-    d="M25.5 37.5L30.8 42.5L45.5 24.5"
-    stroke="#FFFFFF"
-    stroke-width="4"
-    stroke-linecap="round"
-    stroke-linejoin="round"
+    d="M49 9.5L51 15L56.5 17L51 19L49 24.5L47 19L41.5 17L47 15L49 9.5Z"
+    fill="url(#smGold)"
   />
-  <circle cx="49" cy="18.5" r="4" fill="#F2A93B" />
 </svg>

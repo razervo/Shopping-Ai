@@ -12,38 +12,47 @@ import {
   Cell,
   Legend,
 } from 'recharts';
-import { Download, Share2 } from 'lucide-react';
-import type { ActualPurchase, ShoppingSession, WhatsAppContact } from '../types';
+import { TrendingUp, Store, Share2, Download } from 'lucide-react';
+import type { ActualPurchase, Bill, PriceHistoryEntry, ShoppingSession, WhatsAppContact } from '../types';
 import { formatDateShort, formatINR } from '../lib/units';
+import { computePriceInsights } from '../lib/priceInsights';
 import { ShareListSheet } from './ShareListSheet';
+
+export type ReportsDateRange = 'all' | 'month' | '30d' | '90d';
 
 interface ReportsViewProps {
   completedSessions: ShoppingSession[];
+  bills?: Bill[];
+  priceHistory?: PriceHistoryEntry[];
   onLoadPurchases: (sessionId: string) => Promise<ActualPurchase[]>;
-  onLogExport: (kind: 'export_csv' | 'export_pdf', summary: string) => Promise<void>;
+  onRangeChange?: (range: ReportsDateRange) => void;
   whatsappContacts?: WhatsAppContact[];
   onAddWhatsAppContact?: (input: { name: string; phone: string }) => void;
   onDeleteWhatsAppContact?: (id: string) => void;
+  onLogExport?: (kind: 'export_csv' | 'export_pdf', summary: string) => Promise<void>;
   onNotify?: (msg: string) => void;
 }
 
 const CHART_COLORS = ['#0A5C48', '#E05A16', '#119675', '#F2A93B', '#5B6472', '#8B5A2B'];
 
-type DateRange = 'all' | 'month' | '30d' | '90d';
-
 export const ReportsView: React.FC<ReportsViewProps> = ({
   completedSessions,
+  bills = [],
+  priceHistory = [],
   onLoadPurchases,
-  onLogExport,
+  onRangeChange,
   whatsappContacts = [],
   onAddWhatsAppContact,
   onDeleteWhatsAppContact,
+  onLogExport,
   onNotify,
 }) => {
-  const [range, setRange] = useState<DateRange>('all');
+  const [range, setRange] = useState<ReportsDateRange>('all');
+  const [shareOpen, setShareOpen] = useState(false);
   const [allPurchases, setAllPurchases] = useState<Record<string, ActualPurchase[]>>({});
   const [loadingDetails, setLoadingDetails] = useState(false);
-  const [shareOpen, setShareOpen] = useState(false);
+
+  const priceInsights = useMemo(() => computePriceInsights(priceHistory), [priceHistory]);
 
   const filteredSessions = useMemo(() => {
     const now = Date.now();
@@ -140,15 +149,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       .slice(0, 8);
   }, [loadedPurchasesList]);
 
-  const rangeLabel =
-    range === 'month'
-      ? 'This Month Report'
-      : range === '30d'
-      ? 'Last 30 Days Report'
-      : range === '90d'
-      ? 'Last 90 Days Report'
-      : 'All Time Expense Report';
-
   return (
     <div className="space-y-6 pb-20 lg:pb-8 sm-fade-up">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
@@ -172,7 +172,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               <button
                 key={id}
                 type="button"
-                onClick={() => setRange(id)}
+                onClick={() => {
+                  setRange(id);
+                  onRangeChange?.(id);
+                }}
                 className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
                   range === id
                     ? 'bg-[#0A5C48] text-white'
@@ -184,17 +187,18 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             ))}
           </div>
 
-          {filteredSessions.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setShareOpen(true)}
-              className="min-h-[44px] px-4 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors shrink-0"
-            >
-              <Share2 className="w-3.5 h-3.5 shrink-0" />
-              <span>Share &amp; Download</span>
-              <Download className="w-3.5 h-3.5 shrink-0" />
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={async () => {
+              await loadMissingPurchases();
+              setShareOpen(true);
+            }}
+            className="min-h-[42px] px-3.5 rounded-xl bg-white dark:bg-[#151C25] hover:bg-[#F4F6F9] dark:hover:bg-[#1B2430] text-[#111827] dark:text-[#F3F6FA] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-sm transition-colors whitespace-nowrap"
+          >
+            <Share2 className="w-3.5 h-3.5 text-[#0A5C48] dark:text-[#5FD1B6] shrink-0" />
+            <span>Share &amp; Download</span>
+            <Download className="w-3.5 h-3.5 text-[#0A5C48] dark:text-[#5FD1B6] shrink-0" />
+          </button>
         </div>
       </div>
 
@@ -277,6 +281,91 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             </div>
           </div>
 
+          {/* Price Jump Alerts & Cheapest Shop Per Item */}
+          {(priceInsights.priceJumps.length > 0 || priceInsights.cheapestDeals.length > 0) && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-stretch">
+              <div className="super-card rounded-3xl p-6 space-y-4">
+                <div className="flex items-center gap-2.5">
+                  <span className="w-8 h-8 rounded-xl bg-[#E05A16]/12 text-[#C24A0E] dark:text-[#FFB48C] flex items-center justify-center shrink-0">
+                    <TrendingUp className="w-4 h-4" />
+                  </span>
+                  <div>
+                    <h2 className="text-sm font-bold text-[#111827] dark:text-[#F3F6FA]">
+                      Price jump alerts
+                    </h2>
+                    <p className="text-[11px] text-[#5B6472] dark:text-[#9CA7B5]">
+                      Recent spikes of 8%+ vs your previous purchase
+                    </p>
+                  </div>
+                </div>
+
+                {priceInsights.priceJumps.length === 0 ? (
+                  <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] py-3">
+                    No sudden price jumps spotted across your recent purchases.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[#111827]/7 dark:divide-white/8">
+                    {priceInsights.priceJumps.slice(0, 5).map((j) => (
+                      <div key={j.groupKey} className="py-2.5 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold truncate text-[#111827] dark:text-[#F3F6FA]">
+                            {j.itemName}
+                          </p>
+                          <p className="text-[11px] text-[#5B6472] dark:text-[#9CA7B5] truncate tabular-nums">
+                            {formatINR(j.previousPrice)} → {formatINR(j.latestPrice)}/{j.baseUnit} · {j.latestShop}
+                          </p>
+                        </div>
+                        <span className="px-2.5 py-1 rounded-lg bg-[#E05A16]/12 text-[#C24A0E] dark:text-[#FFB48C] text-xs font-extrabold tabular-nums shrink-0">
+                          +{j.deltaPercent}%
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="super-card rounded-3xl p-6 space-y-4">
+                <div className="flex items-center gap-2.5">
+                  <span className="w-8 h-8 rounded-xl bg-[#0A5C48]/12 text-[#0A5C48] dark:bg-[#5FD1B6]/15 dark:text-[#5FD1B6] flex items-center justify-center shrink-0">
+                    <Store className="w-4 h-4" />
+                  </span>
+                  <div>
+                    <h2 className="text-sm font-bold text-[#111827] dark:text-[#F3F6FA]">
+                      Cheapest shop per item
+                    </h2>
+                    <p className="text-[11px] text-[#5B6472] dark:text-[#9CA7B5]">
+                      Normalized unit savings across stores you shopped
+                    </p>
+                  </div>
+                </div>
+
+                {priceInsights.cheapestDeals.length === 0 ? (
+                  <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] py-3">
+                    Track purchases of the same item at 2+ stores to reveal cheapest shop savings.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[#111827]/7 dark:divide-white/8">
+                    {priceInsights.cheapestDeals.slice(0, 5).map((d) => (
+                      <div key={d.groupKey} className="py-2.5 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold truncate text-[#111827] dark:text-[#F3F6FA]">
+                            {d.itemName}
+                          </p>
+                          <p className="text-[11px] text-[#5B6472] dark:text-[#9CA7B5] truncate tabular-nums">
+                            Best @ <strong className="text-[#0A5C48] dark:text-[#5FD1B6]">{d.cheapestShop}</strong> ({formatINR(d.cheapestAvg)}/{d.baseUnit} vs {formatINR(d.highestAvg)} @ {d.highestShop})
+                          </p>
+                        </div>
+                        <span className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 text-xs font-extrabold tabular-nums shrink-0">
+                          -{d.savingsPercent}%
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Category breakdown + Frequent items */}
           <div className="super-card rounded-3xl p-6 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#111827]/7 dark:border-white/8">
@@ -351,23 +440,25 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         </>
       )}
 
-      <ShareListSheet
-        open={shareOpen}
-        onClose={() => setShareOpen(false)}
-        title={rangeLabel}
-        mode="trips_report"
-        tripsReport={{
-          title: rangeLabel,
-          sessions: filteredSessions,
-          purchasesBySession: allPurchases,
-        }}
-        contacts={whatsappContacts}
-        onAddContact={onAddWhatsAppContact}
-        onDeleteContact={onDeleteWhatsAppContact}
-        onLoadPurchases={onLoadPurchases}
-        onLogExport={onLogExport}
-        onCopied={onNotify}
-      />
+      {shareOpen && (
+        <ShareListSheet
+          open={shareOpen}
+          onClose={() => setShareOpen(false)}
+          title={`Grocery Spending Report (${range === 'all' ? 'All Time' : range === 'month' ? 'This Month' : range === '30d' ? 'Last 30 Days' : 'Last 90 Days'})`}
+          mode="trips_report"
+          tripsReport={{
+            title: `Grocery Spending Report (${range === 'all' ? 'All Time' : range === 'month' ? 'This Month' : range === '30d' ? 'Last 30 Days' : 'Last 90 Days'})`,
+            sessions: filteredSessions,
+            purchasesBySession: allPurchases,
+          }}
+          contacts={whatsappContacts}
+          onAddContact={onAddWhatsAppContact}
+          onDeleteContact={onDeleteWhatsAppContact}
+          onLoadPurchases={onLoadPurchases}
+          onLogExport={onLogExport}
+          onCopied={onNotify}
+        />
+      )}
     </div>
   );
 };

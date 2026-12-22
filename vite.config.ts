@@ -14,9 +14,11 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         includeAssets: [
           'icon.svg',
+          'favicon-32x32.png',
           'apple-touch-icon.png',
           'pwa-192x192.png',
           'pwa-512x512.png',
+          'pwa-maskable-192x192.png',
           'pwa-maskable-512x512.png',
         ],
         manifest: {
@@ -25,8 +27,8 @@ export default defineConfig(() => {
           short_name: 'ShopMint',
           description:
             'Shop fast, shop smart. Smart grocery planner, voice parser, WhatsApp list sharing, bill scanner, and Google Drive sync in ₹.',
-          theme_color: '#0A5C48',
-          background_color: '#F4F6F9',
+          theme_color: '#063B2F',
+          background_color: '#01221B',
           display: 'standalone',
           orientation: 'portrait',
           start_url: '/',
@@ -44,6 +46,12 @@ export default defineConfig(() => {
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
+            },
+            {
+              src: '/pwa-maskable-192x192.png',
+              sizes: '192x192',
+              type: 'image/png',
+              purpose: 'maskable',
             },
             {
               src: '/pwa-maskable-512x512.png',

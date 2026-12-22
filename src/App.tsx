@@ -1693,6 +1693,102 @@ export default function App() {
     return created;
   };
 
+  const handleReuseCompletedTrip = async (sourceSession: ShoppingSession) => {
+    if (!activeUid) return;
+    const purchases = await handleLoadPurchases(sourceSession.id);
+    const usable = purchases.filter((p) => (p.itemName || '').trim().length > 0);
+    const now = Date.now();
+    const listTitle = `${sourceSession.title.trim().slice(0, 62) || 'Grocery'} (Repeat)`;
+    const createdList: ShoppingList = {
+      id: createLocalEntityId('list'),
+      ownerId: activeUid,
+      name: listTitle,
+      category: 'Grocery & Staples',
+      notes: `Cloned from ${sourceSession.title} (${sourceSession.tripDate})`,
+      sortOrder: stateRef.current.lists.length + 1,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const clonedItems: ShoppingItem[] = usable.map((p, idx) => {
+      const qty = Math.max(0.01, Number(p.plannedQuantity || p.quantityPurchased || 1));
+      const unit = (p.unit || 'piece').trim().slice(0, 32) || 'piece';
+      const estUnit = Math.max(
+        0,
+        Number(
+          p.unitPrice ||
+            (p.quantityPurchased > 0 && p.totalPrice > 0 ? p.totalPrice / p.quantityPurchased : 0) ||
+            p.estimatedUnitPrice ||
+            0,
+        ),
+      );
+      const estTotal = Number((qty * estUnit).toFixed(2));
+      return {
+        id: createLocalEntityId('item'),
+        ownerId: activeUid,
+        listId: createdList.id,
+        name: (p.itemName || 'Item').trim().slice(0, 100),
+        quantity: qty,
+        unit,
+        brand: '',
+        category: (p.category || 'Grocery & Staples').trim().slice(0, 60),
+        notes: '',
+        status: 'pending',
+        excludedFromEstimate: false,
+        priceUnavailable: false,
+        estimatedUnitPrice: Number(estUnit.toFixed(2)),
+        estimatedTotal: estTotal,
+        priceSource: estUnit > 0 ? 'history' : 'none',
+        priceConfidence: estUnit > 0 ? 'high' : 'none',
+        actualQuantity: 0,
+        actualUnitPrice: 0,
+        actualTotal: 0,
+        shopName: '',
+        substituteName: '',
+        sessionId: '',
+        createdAt: now + idx,
+        updatedAt: now + idx,
+      };
+    });
+
+    const totalEst = Number(
+      clonedItems.reduce((sum, i) => sum + (i.estimatedTotal || 0), 0).toFixed(2),
+    );
+    const createdTrip: ShoppingSession = {
+      id: createLocalEntityId('trip'),
+      ownerId: activeUid,
+      title: listTitle.slice(0, 100),
+      status: 'planning',
+      stage: 1,
+      selectedListIds: [createdList.id],
+      shopNames: [],
+      estimatedTotal: totalEst,
+      calculatedActualTotal: 0,
+      finalActualTotal: 0,
+      finalAdjustmentNote: '',
+      purchasedCount: 0,
+      pendingCount: clonedItems.length,
+      billCount: 0,
+      unverifiedBillCount: 0,
+      savingsOrOverspend: 0,
+      notes: `Reused from ${sourceSession.tripDate}`,
+      completedAtMs: 0,
+      tripDate: todayISO(),
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    commitWorkspaceMutation({
+      lists: [...stateRef.current.lists, createdList],
+      items: [...stateRef.current.items, ...clonedItems],
+      sessions: [createdTrip, ...stateRef.current.sessions],
+    });
+    setSelectedSessionId(createdTrip.id);
+    setHistorySelectedSession(null);
+    navigateTab('shopping');
+    showToast(`Reused “${sourceSession.title}” (${clonedItems.length} item${clonedItems.length === 1 ? '' : 's'})`);
+  };
+
   const handleDeleteEmptySession = async (sessionId: string) => {
     if (!activeUid) return;
     const hasBills = stateRef.current.bills.some((b) => b.sessionId === sessionId);
@@ -2391,11 +2487,19 @@ export default function App() {
     showToast('Profile saved. Welcome to ShopMint!');
   };
 
+  useEffect(() => {
+    if (authReady && typeof window !== 'undefined') {
+      const dismiss = (window as unknown as { __dismissShopMintSplash?: () => void }).__dismissShopMintSplash;
+      dismiss?.();
+    }
+  }, [authReady]);
+
   // Loading auth gate
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-[#F4F6F9] dark:bg-[#0D1218] flex items-center justify-center">
-        <Loader2 className="w-7 h-7 animate-spin text-[#0A5C48]" />
+      <div className="min-h-screen bg-gradient-to-b from-[#063B2F] via-[#03281F] to-[#01221B] flex flex-col items-center justify-center gap-4">
+        <BrandLogo animated className="w-16 h-16" />
+        <BrandWordmark tone="dark" size="lg" animatedSparkle showSlogan />
       </div>
     );
   }
@@ -2782,6 +2886,7 @@ export default function App() {
                 onRequestDeleteTrip={(trip) => setDeleteTripTarget(trip)}
                 recentlyDeletedTrips={recentlyDeletedTrips}
                 onRestoreTrip={handleRestoreDeletedTrip}
+                onReuseTrip={handleReuseCompletedTrip}
                 onOpenScanner={() => setScannerOpen(true)}
                 onLogExport={handleLogAudit}
                 initialSelectedSession={historySelectedSession}
@@ -2812,6 +2917,8 @@ export default function App() {
             {activeTab === 'reports' && (
               <ReportsView
                 completedSessions={completedSessions}
+                bills={bills}
+                priceHistory={priceHistory}
                 onLoadPurchases={handleLoadPurchases}
                 onLogExport={handleLogAudit}
                 whatsappContacts={whatsappContacts}

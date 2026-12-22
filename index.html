@@ -3,11 +3,14 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#0A5C48" />
+    <meta name="theme-color" content="#063B2F" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#04261E" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="ShopMint" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
     <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <title>ShopMint — Shop fast, shop smart.</title>
@@ -22,8 +25,146 @@
       href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
       rel="stylesheet"
     />
+    <style>
+      #sm-pwa-splash {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: env(safe-area-inset-top) 24px env(safe-area-inset-bottom);
+        background:
+          radial-gradient(circle at 50% 38%, rgba(17, 150, 117, 0.34) 0%, rgba(1, 34, 27, 0) 58%),
+          radial-gradient(circle at 72% 26%, rgba(255, 209, 102, 0.14) 0%, rgba(1, 34, 27, 0) 42%),
+          linear-gradient(165deg, #063B2F 0%, #03281F 52%, #01221B 100%);
+        color: #ffffff;
+        font-family: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+        transition: opacity 240ms cubic-bezier(0.16, 1, 0.3, 1), visibility 240ms ease;
+      }
+      #sm-pwa-splash.sm-splash-hidden {
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+      }
+      .sm-splash-emblem {
+        position: relative;
+        width: 96px;
+        height: 96px;
+        border-radius: 26%;
+        background: linear-gradient(145deg, #074335 0%, #01221B 100%);
+        box-shadow:
+          0 20px 44px -12px rgba(0, 0, 0, 0.6),
+          0 0 32px -6px rgba(255, 209, 102, 0.22),
+          inset 0 1px 0 rgba(255, 255, 255, 0.22);
+        padding: 4px;
+      }
+      .sm-splash-emblem img {
+        width: 100%;
+        height: 100%;
+        border-radius: 23%;
+        object-fit: cover;
+        display: block;
+      }
+      .sm-splash-glint {
+        position: absolute;
+        pointer-events: none;
+        animation: sm-boot-twinkle 2.2s ease-in-out infinite;
+      }
+      .sm-splash-glint-tr {
+        top: -9px;
+        right: -9px;
+        width: 26px;
+        height: 26px;
+        filter: drop-shadow(0 0 8px rgba(255, 209, 102, 0.85));
+      }
+      .sm-splash-glint-bl {
+        bottom: -6px;
+        left: -6px;
+        width: 18px;
+        height: 18px;
+        animation-delay: 0.9s;
+        filter: drop-shadow(0 0 6px rgba(168, 240, 220, 0.75));
+      }
+      .sm-splash-title {
+        margin-top: 20px;
+        font-size: 28px;
+        font-weight: 800;
+        letter-spacing: -0.03em;
+        line-height: 1;
+        display: inline-flex;
+        align-items: baseline;
+      }
+      .sm-splash-sub {
+        margin-top: 8px;
+        font-size: 13px;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+        color: #A8F0DC;
+      }
+      .sm-splash-bar {
+        margin-top: 24px;
+        width: 112px;
+        height: 3px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.14);
+        overflow: hidden;
+      }
+      .sm-splash-bar > span {
+        display: block;
+        width: 48%;
+        height: 100%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, #5FD1B6 0%, #FFD166 100%);
+        animation: sm-boot-slide 1.15s ease-in-out infinite;
+      }
+      @keyframes sm-boot-twinkle {
+        0%, 100% { transform: scale(0.75) rotate(0deg); opacity: 0.65; }
+        50% { transform: scale(1.12) rotate(16deg); opacity: 1; }
+      }
+      @keyframes sm-boot-slide {
+        0% { transform: translateX(-110%); }
+        100% { transform: translateX(230%); }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .sm-splash-glint, .sm-splash-bar > span { animation: none; }
+      }
+    </style>
   </head>
-  <body class="bg-[#FAF6F0] text-[#1A2421] antialiased selection:bg-[#0F5C4C]/15 selection:text-[#0F5C4C]">
+  <body class="bg-[#F4F6F9] text-[#111827] antialiased selection:bg-[#0F5C4C]/15 selection:text-[#0F5C4C]">
+    <div id="sm-pwa-splash" aria-hidden="true">
+      <div class="sm-splash-emblem">
+        <img src="/pwa-192x192.png" alt="" width="88" height="88" />
+        <svg viewBox="0 0 24 24" class="sm-splash-glint sm-splash-glint-tr">
+          <path d="M12 1.5L14.6 9.4L22.5 12L14.6 14.6L12 22.5L9.4 14.6L1.5 12L9.4 9.4L12 1.5Z" fill="#FFD166" />
+        </svg>
+        <svg viewBox="0 0 24 24" class="sm-splash-glint sm-splash-glint-bl">
+          <path d="M12 1.5L14.6 9.4L22.5 12L14.6 14.6L12 22.5L9.4 14.6L1.5 12L9.4 9.4L12 1.5Z" fill="#D4FFF2" />
+        </svg>
+      </div>
+      <div class="sm-splash-title">
+        <span style="color:#ffffff">Shop</span><span style="color:#5FD1B6">M<span style="position:relative;display:inline-block">&#x0131;<svg viewBox="0 0 24 24" style="position:absolute;top:-0.14em;left:50%;transform:translateX(-50%);width:0.44em;height:0.44em;filter:drop-shadow(0 0 5px rgba(255,209,102,0.8))"><path d="M12 1L14.8 9.2L23 12L14.8 14.8L12 23L9.2 14.8L1 12L9.2 9.2L12 1Z" fill="#FFD166"/></svg></span>nt</span>
+      </div>
+      <div class="sm-splash-sub">Shop fast, shop smart.</div>
+      <div class="sm-splash-bar"><span></span></div>
+    </div>
+    <script>
+      (function () {
+        var dismissed = false;
+        window.__dismissShopMintSplash = function () {
+          if (dismissed) return;
+          dismissed = true;
+          var el = document.getElementById('sm-pwa-splash');
+          if (!el) return;
+          el.classList.add('sm-splash-hidden');
+          window.setTimeout(function () {
+            if (el && el.parentNode) el.parentNode.removeChild(el);
+          }, 260);
+        };
+        window.setTimeout(window.__dismissShopMintSplash, 2600);
+      })();
+    </script>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

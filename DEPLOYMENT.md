@@ -45,7 +45,16 @@ Before external users sign in with Google & Google Drive:
 ---
 
 ## 4. Build the Signed Android APK (Zero Local Android Studio Needed)
-1. Generate a signing keystore once on any machine with Java (`keytool`):
+Pushing to `main` (or manually running **Actions → Build, Deploy Cloudflare & Android APK**) automatically builds:
+- `app-release-signed.apk` (installable Android APK)
+- `app-release-bundle.aab` (Google Play App Bundle)
+- `assetlinks-generated.json` (containing your APK's `SHA-256` fingerprint)
+
+### First Testing APK (Zero Setup)
+If `SIGNINGKEY_BASE64` is not yet set in GitHub Secrets, the workflow automatically generates a temporary RSA signing keystore so you can immediately download and install `app-release-signed.apk` from the **`shopping-hisab-android`** workflow artifact.
+
+### Production / Play Store Signing & Fullscreen Mode (No Browser Bar)
+1. Generate a permanent signing keystore once on any machine with Java (`keytool`):
    ```bash
    keytool -genkey -v -keystore android.keystore -alias shoppinghisab -keyalg RSA -keysize 2048 -validity 10000
    ```
@@ -53,11 +62,11 @@ Before external users sign in with Google & Google Drive:
    ```bash
    keytool -list -v -keystore android.keystore -alias shoppinghisab
    ```
-3. Copy that `SHA256` fingerprint into `/public/.well-known/assetlinks.json`, update `twa-manifest.json`'s `host` to your Cloudflare domain, and push to `main` (so `https://<your-domain>/.well-known/assetlinks.json` is live before launching the APK — this removes the browser URL bar!).
-4. Convert your keystore to Base64 and save it in **GitHub Repository Secrets**:
+3. Copy that `SHA256` fingerprint (or copy it from `assetlinks-generated.json`) into `/public/.well-known/assetlinks.json`, update `twa-manifest.json`'s `host` if using a custom domain, and push to `main` so `https://<your-domain>/.well-known/assetlinks.json` is live.
+4. Save your keystore in **GitHub Repository Secrets**:
    - `SIGNINGKEY_BASE64`: `base64 -w 0 android.keystore` (Linux) or `base64 -i android.keystore | pbcopy` (macOS)
    - `KEYSTORE_PASSWORD`
    - `KEY_ALIAS`: `shoppinghisab`
    - `KEY_PASSWORD`
-   - Repository **Variable** `APP_DOMAIN`: `shopping-hisab.<your-subdomain>.workers.dev` (no `https://`)
-5. Open **GitHub -> Actions -> Build, Deploy Cloudflare & Android APK -> Run workflow** and download **`app-release-signed.apk`** from the workflow artifacts!
+   - Repository **Variable** `APP_DOMAIN` (optional, defaults to `shopping-ai.hasimabd13.workers.dev`)
+5. Open **GitHub → Actions → Build, Deploy Cloudflare & Android APK** and download **`shopping-hisab-android`** from the workflow artifacts.

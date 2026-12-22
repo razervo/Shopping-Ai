@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Download, Share, PlusSquare, X, Smartphone } from 'lucide-react';
+import { Download, Share, PlusSquare, X, Sparkles } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { BrandLogo } from './BrandLogo';
 
 interface PWAInstallButtonProps {
   variant?: 'compact' | 'card';
@@ -34,24 +35,23 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'c
           Install App
         </button>
       ) : (
-        <div className="bg-white dark:bg-[#192320] rounded-3xl p-5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-start gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-[#0F5C4C]/10 dark:bg-[#5FD1B6]/15 text-[#0F5C4C] dark:text-[#5FD1B6] flex items-center justify-center shrink-0">
-              <Smartphone className="w-5 h-5" />
-            </div>
+        <div className="bg-gradient-to-br from-[#063B2F] via-[#042B22] to-[#01221B] text-white rounded-3xl p-5 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-4 border border-[#5FD1B6]/20">
+          <div className="flex items-start gap-3.5">
+            <BrandLogo animated className="w-12 h-12 shrink-0" />
             <div>
-              <h2 className="text-base font-bold text-[#1A2421] dark:text-[#F4F1EA]">
-                Install ShopMint on this device
+              <h2 className="text-base font-bold text-white inline-flex items-center gap-1.5">
+                Install ShopMint App
+                <Sparkles className="w-3.5 h-3.5 text-[#FFD166] shrink-0" />
               </h2>
-              <p className="text-xs text-[#5C6B66] dark:text-[#A3B3AE] mt-0.5 leading-relaxed">
-                Launch faster from your home screen with offline grocery list access.
+              <p className="text-xs text-[#A8F0DC] mt-0.5 leading-relaxed">
+                Add to your home screen for instant emerald launch &amp; offline grocery access.
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={() => void handleClick()}
-            className="min-h-[44px] px-5 rounded-xl bg-[#0F5C4C] hover:bg-[#0B463A] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer"
+            className="min-h-[44px] px-5 rounded-xl bg-[#FFD166] hover:bg-[#F5C14A] text-[#04261E] text-xs font-extrabold inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer shadow-sm"
           >
             <Download className="w-4 h-4" />
             Install App

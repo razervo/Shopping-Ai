@@ -4,26 +4,40 @@ import {
   Check,
   Copy,
   Download,
+  ExternalLink,
+  Eye,
   FileSpreadsheet,
+  FileText,
+  Image,
   Loader2,
   MessageCircle,
   Plus,
+  Printer,
+  Receipt,
   Share2,
   Trash2,
   UserPlus,
   X,
+  Sparkles,
 } from 'lucide-react';
 import type { ActualPurchase, Bill, ShoppingSession, WhatsAppContact } from '../types';
 import {
   buildBillsCSVFile,
+  buildBillsPDFFile,
+  buildChecklistPDFFile,
   buildEstimateCSVFile,
   buildEstimatePDFFile,
+  buildEstimateXLSXFile,
   buildTripsCSVFile,
   buildTripsPDFFile,
+  buildTripsXLSXFile,
   downloadFile,
+  generateChecklistCardPNG,
+  generateReceiptCardPNG,
   sanitizeExportFilename,
   shareOrDownloadFile,
   supportsNativeFileShare,
+  triggerPrintView,
 } from '../lib/exports';
 import {
   buildSessionReportInput,
@@ -52,6 +66,7 @@ export interface ShareTripsReportInput {
   title: string;
   sessions: ShoppingSession[];
   purchasesBySession?: Record<string, ActualPurchase[]>;
+  bills?: Bill[];
 }
 
 export interface ShareBillsReportInput {
@@ -119,7 +134,17 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
   hideFileExports = false,
   onCopied,
 }) => {
+  // Modal active primary tab
+  const [activeTab, setActiveTab] = useState<'share' | 'download' | 'receipts'>('share');
+  // Live Preview Studio toggle: Visual Card vs WhatsApp Text
+  const [previewMode, setPreviewMode] = useState<'visual' | 'text'>('visual');
+
+  // Multi-source switcher
   const [selectedSourceId, setSelectedSourceId] = useState<string>('');
+  // Section / Store Dispatch filter
+  const [filterSection, setFilterSection] = useState<string>('all');
+
+  // WhatsApp Contacts
   const [selectedContactId, setSelectedContactId] = useState<string>('');
   const [addingContact, setAddingContact] = useState(false);
   const [contactName, setContactName] = useState('');
@@ -131,17 +156,18 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
   const [includeEstimates, setIncludeEstimates] = useState(false);
   const [remainingOnly, setRemainingOnly] = useState(showRemainingToggle);
 
-  // Report options (estimate / completed_trip / trips_report)
+  // Report options
   const [includeReportItems, setIncludeReportItems] = useState(false);
   const [tripScope, setTripScope] = useState<'all' | 'single'>('all');
   const [selectedTripId, setSelectedTripId] = useState<string>('');
   const [localPurchases, setLocalPurchases] = useState<Record<string, ActualPurchase[]>>({});
   const [loadingSingleItems, setLoadingSingleItems] = useState(false);
+
+  // Export action state
   const [exportingAction, setExportingAction] = useState<
-    'share_pdf' | 'share_csv' | 'download_pdf' | 'download_csv' | null
+    'share_png' | 'download_png' | 'download_pdf' | 'download_xlsx' | 'download_csv' | 'share_pdf' | 'share_csv' | null
   >(null);
   const [exportError, setExportError] = useState<string | null>(null);
-
   const [copied, setCopied] = useState(false);
 
   const getOptionCount = (opt: ShareSourceOption) => {
@@ -168,7 +194,7 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
 
   const activeMode: ShareSourceMode = effectiveSource?.mode || mode;
   const activeTitle = effectiveSource ? effectiveSource.title : title;
-  const activeItems = effectiveSource?.items || items;
+  const rawItems = effectiveSource?.items || items;
   const activeEstimateReport = effectiveSource?.estimateReport || estimateReport;
   const activeCompletedReport = effectiveSource?.completedReport || completedReport;
   const activeTripsReport = effectiveSource?.tripsReport || tripsReport;
@@ -179,6 +205,37 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
   const activeShowRemaining = effectiveSource
     ? Boolean(effectiveSource.showRemainingToggle)
     : showRemainingToggle;
+
+  // Extract sections/stores for dispatch filter
+  const availableSections = useMemo(() => {
+    if (activeMode === 'list') {
+      const set = new Set<string>();
+      for (const i of rawItems) {
+        if (i.section) set.add(i.section);
+      }
+      return Array.from(set).sort();
+    }
+    if (activeMode === 'estimate' && activeEstimateReport) {
+      const set = new Set<string>();
+      for (const i of activeEstimateReport.items) {
+        if (i.section) set.add(i.section);
+      }
+      return Array.from(set).sort();
+    }
+    return [];
+  }, [activeMode, rawItems, activeEstimateReport]);
+
+  // Filtered items based on dispatch filter
+  const activeItems = useMemo(() => {
+    if (filterSection === 'all') return rawItems;
+    return rawItems.filter((i) => i.section === filterSection);
+  }, [rawItems, filterSection]);
+
+  const filteredEstimateItems = useMemo(() => {
+    if (!activeEstimateReport) return [];
+    if (filterSection === 'all') return activeEstimateReport.items;
+    return activeEstimateReport.items.filter((i) => i.section === filterSection);
+  }, [activeEstimateReport, filterSection]);
 
   const mergedPurchases = useMemo(
     () => ({
@@ -194,6 +251,20 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
     return reportSessions.find((s) => s.id === selectedTripId) || reportSessions[0];
   }, [reportSessions, selectedTripId]);
 
+  // Attached bills list (if viewing completed trip or bills report)
+  const attachedBills: Bill[] = useMemo(() => {
+    if (activeMode === 'completed_trip') {
+      return activeCompletedReport?.bills || [];
+    }
+    if (activeMode === 'bills_report') {
+      return activeBillsReport?.bills || [];
+    }
+    if (activeMode === 'trips_report' && activeTripsReport?.bills) {
+      return activeTripsReport.bills;
+    }
+    return [];
+  }, [activeMode, activeCompletedReport, activeBillsReport, activeTripsReport]);
+
   useEffect(() => {
     if (!open) return;
     setCopied(false);
@@ -203,6 +274,8 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
     setExportingAction(null);
     setIncludeReportItems(false);
     setTripScope('all');
+    setFilterSection('all');
+    setActiveTab('share');
     if (reportSessions.length > 0) {
       setSelectedTripId((prev) =>
         reportSessions.some((s) => s.id === prev) ? prev : reportSessions[0].id,
@@ -241,7 +314,7 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
         }
       })
       .catch(() => {
-        // Keep summary available even if line items fail to load
+        // Keep summary available even if line items fail
       })
       .finally(() => {
         if (!cancelled) setLoadingSingleItems(false);
@@ -265,7 +338,7 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
     [activeItems],
   );
   const hasReportItems = useMemo(() => {
-    if (activeMode === 'estimate') return Boolean(activeEstimateReport?.items?.length);
+    if (activeMode === 'estimate') return Boolean(filteredEstimateItems.length);
     if (activeMode === 'completed_trip') {
       return Boolean(
         activeCompletedReport?.purchases?.length || activeCompletedReport?.liveItems?.length,
@@ -275,14 +348,17 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
       return reportSessions.length > 0;
     }
     return false;
-  }, [activeMode, activeEstimateReport, activeCompletedReport, reportSessions.length]);
+  }, [activeMode, filteredEstimateItems.length, activeCompletedReport, reportSessions.length]);
 
   const canNativeShareFiles = useMemo(() => supportsNativeFileShare(), []);
 
+  // WhatsApp formatted text
   const formattedText = useMemo(() => {
     if (activeMode === 'estimate' && activeEstimateReport) {
       return formatEstimateReportText({
         ...activeEstimateReport,
+        items: filteredEstimateItems,
+        totalEstimated: filteredEstimateItems.reduce((s, i) => s + (i.estimatedTotal || 0), 0),
         includeItems: includeReportItems,
       });
     }
@@ -317,7 +393,7 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
       });
     }
     return formatShareListText(activeItems, {
-      title: activeTitle,
+      title: filterSection === 'all' ? activeTitle : `${activeTitle} (${filterSection})`,
       groupBySection,
       includeEstimates: activeShowEstimate && hasEstimates && includeEstimates,
       remainingOnly: activeShowRemaining && hasPurchased && remainingOnly,
@@ -325,6 +401,7 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
   }, [
     activeMode,
     activeEstimateReport,
+    filteredEstimateItems,
     activeCompletedReport,
     activeTripsReport,
     activeBillsReport,
@@ -333,6 +410,7 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
     reportSessions,
     mergedPurchases,
     activeItems,
+    filterSection,
     activeTitle,
     includeReportItems,
     groupBySection,
@@ -346,41 +424,29 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
 
   if (!open) return null;
 
-  const showPdfButton =
-    !hideFileExports &&
-    (activeMode === 'estimate' ||
-      activeMode === 'completed_trip' ||
-      activeMode === 'trips_report');
-  const showCsvButton =
-    !hideFileExports &&
-    (activeMode === 'estimate' ||
-      activeMode === 'completed_trip' ||
-      activeMode === 'trips_report' ||
-      activeMode === 'bills_report');
-
   const heading =
     activeMode === 'estimate'
-      ? 'Share & download estimate'
+      ? 'Share & Download Estimate'
       : activeMode === 'completed_trip'
-      ? 'Share & download trip'
+      ? 'Share & Download Trip'
       : activeMode === 'trips_report'
       ? tripScope === 'single'
-        ? 'Share & download trip'
-        : 'Share & download report'
+        ? 'Share & Download Trip'
+        : 'Share & Download Report'
       : activeMode === 'bills_report'
-      ? 'Share & download bills'
-      : 'Share list';
+      ? 'Share & Download Bills'
+      : 'Share & Download List';
 
   const subtitle =
     activeMode === 'estimate'
-      ? 'Send planned budget & estimates via WhatsApp, PDF, or CSV.'
+      ? 'High-res visual card, WhatsApp text, executive PDF, and Excel workbook'
       : activeMode === 'completed_trip'
-      ? 'Send final spend & breakdown via WhatsApp, PDF, or CSV.'
+      ? 'Receipt card, verified ledger, PDF report, and Excel workbook'
       : activeMode === 'trips_report'
-      ? 'Share or download all trips or an individual trip as WhatsApp text, PDF, or CSV.'
+      ? 'Multi-trip KPI breakdown, PNG card, multi-sheet Excel, and print view'
       : activeMode === 'bills_report'
-      ? 'Share receipt totals as WhatsApp text or CSV.'
-      : 'Send cleanly to family or your local shop.';
+      ? 'Verified receipt ledger, PDF statement, and CSV export'
+      : 'Clean shopping checklist, WhatsApp card, PDF, and store dispatch';
 
   const whatsappUrl = buildWhatsAppShareUrl(formattedText, selectedContact?.phone);
   const canNativeShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
@@ -401,41 +467,146 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
     return map;
   };
 
-  const handleFileAction = async (kind: 'pdf' | 'csv', intent: 'share' | 'download') => {
+  // Helper to build the PNG image card File
+  const buildImageCardFile = async (): Promise<File> => {
+    if (activeMode === 'list') {
+      return generateChecklistCardPNG({
+        title: filterSection === 'all' ? activeTitle : `${activeTitle} (${filterSection})`,
+        subtitle: `${activeItems.length} items planned`,
+        items: activeItems.map((i) => ({
+          name: i.name,
+          quantity: i.quantity,
+          unit: i.unit,
+          section: i.section,
+          price: i.estimatedTotal,
+        })),
+        filename: sanitizeExportFilename(`${activeTitle}-checklist`, 'png'),
+      });
+    }
+
+    if (activeMode === 'estimate' && activeEstimateReport) {
+      const itemsToUse = filteredEstimateItems;
+      const total = itemsToUse.reduce((s, i) => s + (i.estimatedTotal || 0), 0);
+      return generateReceiptCardPNG({
+        title: activeEstimateReport.title,
+        subtitle: `Planned Budget Estimate · ${formatDateShort(activeEstimateReport.tripDate)}`,
+        estimatedTotal: total,
+        items: itemsToUse.map((i) => ({
+          name: i.name,
+          quantity: i.quantity,
+          unit: i.unit,
+          price: i.estimatedTotal,
+        })),
+        filename: sanitizeExportFilename(`${activeEstimateReport.title}-estimate`, 'png'),
+      });
+    }
+
+    if (activeMode === 'completed_trip' && activeCompletedReport) {
+      const purchasesList =
+        activeCompletedReport.purchases ||
+        (activeCompletedReport.liveItems || []).map((li) => ({
+          itemName: li.name,
+          quantityPurchased: li.actualQuantity > 0 ? li.actualQuantity : li.quantity,
+          unit: li.unit,
+          totalPrice: li.actualTotal,
+          category: li.category,
+        }));
+
+      // Compute category breakdown
+      const catMap = new Map<string, number>();
+      for (const p of purchasesList) {
+        const cat = (p as { category?: string }).category || 'Groceries';
+        catMap.set(cat, (catMap.get(cat) || 0) + ((p as { totalPrice?: number }).totalPrice || 0));
+      }
+      const categoryBreakdown = Array.from(catMap.entries()).map(([name, total]) => ({
+        name,
+        total,
+      }));
+
+      return generateReceiptCardPNG({
+        title: activeCompletedReport.title,
+        subtitle: `Completed Shopping Trip · ${formatDateShort(activeCompletedReport.tripDate)}`,
+        estimatedTotal: activeCompletedReport.estimatedTotal,
+        actualTotal: activeCompletedReport.finalActualTotal,
+        savings: activeCompletedReport.savingsOrOverspend,
+        items: purchasesList.map((p) => ({
+          name: (p as { itemName?: string }).itemName || 'Item',
+          quantity: (p as { quantityPurchased?: number }).quantityPurchased || 1,
+          unit: (p as { unit?: string }).unit || 'unit',
+          price: (p as { totalPrice?: number }).totalPrice,
+        })),
+        categoryBreakdown,
+        filename: sanitizeExportFilename(`${activeCompletedReport.title}-receipt`, 'png'),
+      });
+    }
+
+    // Default multi-trip or bills PNG summary
+    return generateReceiptCardPNG({
+      title: activeTitle,
+      subtitle: `${reportSessions.length} Completed Trips Summary`,
+      actualTotal: reportSessions.reduce((s, t) => s + t.finalActualTotal, 0),
+      items: reportSessions.slice(0, 10).map((t) => ({
+        name: t.title,
+        quantity: 1,
+        unit: 'trip',
+        price: t.finalActualTotal,
+      })),
+      filename: sanitizeExportFilename(activeTitle, 'png'),
+    });
+  };
+
+  // Handler: Share PNG Image Card
+  const handleSharePNG = async () => {
     if (exportingAction) return;
-    const actionKey = `${intent}_${kind}` as const;
-    const verb = intent === 'download' ? 'Downloaded' : 'Shared';
     setExportError(null);
-    setExportingAction(actionKey);
+    setExportingAction('share_png');
+    try {
+      const pngFile = await buildImageCardFile();
+      const outcome = await shareOrDownloadFile(pngFile, {
+        title: activeTitle,
+        text: `${activeTitle} — ShopMint Visual Summary`,
+      });
+      if (outcome !== 'cancelled') {
+        onCopied?.(outcome === 'shared' ? 'Shared visual PNG card!' : 'Downloaded visual PNG card!');
+      }
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : 'Could not generate PNG card.');
+    } finally {
+      setExportingAction(null);
+    }
+  };
+
+  // Handler: Direct Download PNG Card
+  const handleDownloadPNG = async () => {
+    if (exportingAction) return;
+    setExportError(null);
+    setExportingAction('download_png');
+    try {
+      const pngFile = await buildImageCardFile();
+      downloadFile(pngFile);
+      onCopied?.('Downloaded high-res PNG card!');
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : 'Could not generate PNG card.');
+    } finally {
+      setExportingAction(null);
+    }
+  };
+
+  // Handler: Download Multi-Sheet Excel (.xlsx)
+  const handleDownloadXLSX = async () => {
+    if (exportingAction) return;
+    setExportError(null);
+    setExportingAction('download_xlsx');
     try {
       let file: File | null = null;
-      let logSummary = '';
-      let shareTitle = activeTitle;
-
       if (activeMode === 'trips_report' && activeTripsReport) {
         const targetSessions =
           tripScope === 'single' && selectedIndividualTrip
             ? [selectedIndividualTrip]
             : reportSessions;
-        if (targetSessions.length === 0) return;
-
         const map = await ensurePurchasesFor(targetSessions);
-        const reportLabel =
-          tripScope === 'single' && selectedIndividualTrip
-            ? selectedIndividualTrip.title
-            : activeTripsReport.title;
-        const filename = sanitizeExportFilename(
-          tripScope === 'single' && selectedIndividualTrip
-            ? `${selectedIndividualTrip.title}-${selectedIndividualTrip.tripDate}`
-            : activeTripsReport.title,
-          kind,
-        );
-        shareTitle = reportLabel;
-        file =
-          kind === 'pdf'
-            ? buildTripsPDFFile(reportLabel, targetSessions, map, filename)
-            : buildTripsCSVFile(targetSessions, map, filename);
-        logSummary = `${verb} ${targetSessions.length} trip${targetSessions.length === 1 ? '' : 's'} as ${kind.toUpperCase()}`;
+        const filename = sanitizeExportFilename(activeTitle, 'xlsx');
+        file = await buildTripsXLSXFile(activeTitle, targetSessions, map, activeTripsReport.bills || [], filename);
       } else if (activeMode === 'completed_trip' && activeCompletedReport) {
         const sessionObj: ShoppingSession = completedSession || {
           id: 'single-trip',
@@ -485,67 +656,232 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
             };
         const filename = sanitizeExportFilename(
           `${sessionObj.title}-${sessionObj.tripDate}`,
-          kind,
+          'xlsx',
         );
-        shareTitle = sessionObj.title;
-        file =
-          kind === 'pdf'
-            ? buildTripsPDFFile(sessionObj.title, [sessionObj], purchasesMap, filename)
-            : buildTripsCSVFile([sessionObj], purchasesMap, filename);
-        logSummary = `${verb} ${sessionObj.title} as ${kind.toUpperCase()}`;
+        file = await buildTripsXLSXFile(sessionObj.title, [sessionObj], purchasesMap, activeCompletedReport.bills || [], filename);
       } else if (activeMode === 'estimate' && activeEstimateReport) {
         const filename = sanitizeExportFilename(
           `${activeEstimateReport.title}-estimate-${activeEstimateReport.tripDate}`,
-          kind,
+          'xlsx',
         );
-        shareTitle = `${activeEstimateReport.title} Estimate`;
-        file =
-          kind === 'pdf'
-            ? buildEstimatePDFFile(
-                activeEstimateReport.title,
-                activeEstimateReport.tripDate,
-                activeEstimateReport.totalEstimated,
-                activeEstimateReport.items,
-                filename,
-              )
-            : buildEstimateCSVFile(
-                activeEstimateReport.title,
-                activeEstimateReport.tripDate,
-                activeEstimateReport.items,
-                filename,
-              );
-        logSummary = `${verb} ${activeEstimateReport.title} estimate as ${kind.toUpperCase()}`;
-      } else if (activeMode === 'bills_report' && activeBillsReport && kind === 'csv') {
-        const filename = sanitizeExportFilename(activeBillsReport.title, 'csv');
-        shareTitle = activeBillsReport.title;
-        file = buildBillsCSVFile(activeBillsReport.bills, filename);
-        logSummary = `${verb} ${activeBillsReport.bills.length} bills as CSV`;
+        file = await buildEstimateXLSXFile(
+          activeEstimateReport.title,
+          activeEstimateReport.tripDate,
+          filteredEstimateItems,
+          filename,
+        );
+      } else {
+        // Fallback for list or bills: build structured Excel via estimate generator
+        const filename = sanitizeExportFilename(activeTitle, 'xlsx');
+        file = await buildEstimateXLSXFile(
+          activeTitle,
+          new Date().toISOString().slice(0, 10),
+          activeItems.map((i) => ({
+            name: i.name,
+            section: i.section,
+            quantity: i.quantity,
+            unit: i.unit,
+            estimatedTotal: i.estimatedTotal,
+            status: i.purchased ? 'Purchased' : 'Pending',
+          })),
+          filename,
+        );
       }
 
-      if (!file) return;
-
-      if (intent === 'download') {
+      if (file) {
         downloadFile(file);
-        await onLogExport?.(kind === 'pdf' ? 'export_pdf' : 'export_csv', logSummary);
-        onCopied?.(`Downloaded ${kind.toUpperCase()} file`);
-      } else {
-        const outcome = await shareOrDownloadFile(file, {
-          title: shareTitle,
-          text: `${shareTitle} — ShopMint`,
-        });
-        if (outcome !== 'cancelled') {
-          await onLogExport?.(kind === 'pdf' ? 'export_pdf' : 'export_csv', logSummary);
-          onCopied?.(
-            outcome === 'shared'
-              ? `Shared ${kind.toUpperCase()} file`
-              : `Downloaded ${kind.toUpperCase()} file`,
-          );
-        }
+        await onLogExport?.('export_csv', `Downloaded ${activeTitle} as Excel workbook`);
+        onCopied?.('Downloaded Excel (.xlsx) workbook!');
       }
     } catch (err) {
-      setExportError(
-        err instanceof Error ? err.message : `Could not prepare ${kind.toUpperCase()} file.`,
-      );
+      setExportError(err instanceof Error ? err.message : 'Could not generate Excel workbook.');
+    } finally {
+      setExportingAction(null);
+    }
+  };
+
+  // Handler: Download PDF (Executive / Checklist / Estimate / Bills)
+  const handleDownloadPDF = async () => {
+    if (exportingAction) return;
+    setExportError(null);
+    setExportingAction('download_pdf');
+    try {
+      let file: File | null = null;
+      if (activeMode === 'list') {
+        file = buildChecklistPDFFile(
+          filterSection === 'all' ? activeTitle : `${activeTitle} (${filterSection})`,
+          activeItems,
+          sanitizeExportFilename(`${activeTitle}-checklist`, 'pdf'),
+        );
+      } else if (activeMode === 'estimate' && activeEstimateReport) {
+        const total = filteredEstimateItems.reduce((s, i) => s + (i.estimatedTotal || 0), 0);
+        file = buildEstimatePDFFile(
+          activeEstimateReport.title,
+          activeEstimateReport.tripDate,
+          total,
+          filteredEstimateItems,
+          sanitizeExportFilename(`${activeEstimateReport.title}-estimate`, 'pdf'),
+        );
+      } else if (activeMode === 'bills_report' && activeBillsReport) {
+        file = buildBillsPDFFile(
+          activeBillsReport.title,
+          activeBillsReport.bills,
+          sanitizeExportFilename(activeBillsReport.title, 'pdf'),
+        );
+      } else if (activeMode === 'completed_trip' && activeCompletedReport) {
+        const sessionObj: ShoppingSession = completedSession || {
+          id: 'single-trip',
+          ownerId: '',
+          title: activeCompletedReport.title,
+          status: 'completed',
+          stage: 4,
+          selectedListIds: [],
+          shopNames: activeCompletedReport.shopNames,
+          estimatedTotal: activeCompletedReport.estimatedTotal,
+          calculatedActualTotal: activeCompletedReport.finalActualTotal,
+          finalActualTotal: activeCompletedReport.finalActualTotal,
+          finalAdjustmentNote: activeCompletedReport.adjustmentNote || '',
+          purchasedCount: activeCompletedReport.purchasedCount,
+          pendingCount: activeCompletedReport.missedCount,
+          billCount: activeCompletedReport.billCount,
+          unverifiedBillCount: 0,
+          savingsOrOverspend: activeCompletedReport.savingsOrOverspend,
+          notes: '',
+          completedAtMs: Date.now(),
+          tripDate: activeCompletedReport.tripDate,
+        };
+        const purchasesMap: Record<string, ActualPurchase[]> = activeCompletedReport.purchases?.length
+          ? { [sessionObj.id]: activeCompletedReport.purchases }
+          : onLoadPurchases && completedSession
+          ? await ensurePurchasesFor([completedSession])
+          : {
+              [sessionObj.id]: (activeCompletedReport.liveItems || []).map((li) => ({
+                id: li.id,
+                ownerId: li.ownerId,
+                sessionId: sessionObj.id,
+                sourceItemId: li.id,
+                itemName: li.name,
+                category: li.category,
+                plannedQuantity: li.quantity,
+                quantityPurchased: li.actualQuantity > 0 ? li.actualQuantity : li.quantity,
+                unit: li.unit,
+                estimatedUnitPrice: li.estimatedUnitPrice,
+                estimatedTotal: li.estimatedTotal,
+                unitPrice: li.actualUnitPrice,
+                totalPrice: li.actualTotal,
+                shopName: li.shopName,
+                status: li.status,
+                substituteName: li.substituteName,
+                notes: li.notes || '',
+              })),
+            };
+        file = buildTripsPDFFile(
+          sessionObj.title,
+          [sessionObj],
+          purchasesMap,
+          sanitizeExportFilename(`${sessionObj.title}-${sessionObj.tripDate}`, 'pdf'),
+          activeCompletedReport.bills,
+        );
+      } else if (activeMode === 'trips_report' && activeTripsReport) {
+        const targetSessions =
+          tripScope === 'single' && selectedIndividualTrip
+            ? [selectedIndividualTrip]
+            : reportSessions;
+        const map = await ensurePurchasesFor(targetSessions);
+        file = buildTripsPDFFile(
+          activeTitle,
+          targetSessions,
+          map,
+          sanitizeExportFilename(activeTitle, 'pdf'),
+          activeTripsReport.bills,
+        );
+      }
+
+      if (file) {
+        downloadFile(file);
+        await onLogExport?.('export_pdf', `Downloaded ${activeTitle} as PDF`);
+        onCopied?.('Downloaded PDF report!');
+      }
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : 'Could not generate PDF file.');
+    } finally {
+      setExportingAction(null);
+    }
+  };
+
+  // Handler: Download UTF-8 BOM CSV
+  const handleDownloadCSV = async () => {
+    if (exportingAction) return;
+    setExportError(null);
+    setExportingAction('download_csv');
+    try {
+      let file: File | null = null;
+      if (activeMode === 'bills_report' && activeBillsReport) {
+        file = buildBillsCSVFile(activeBillsReport.bills, sanitizeExportFilename(activeBillsReport.title, 'csv'));
+      } else if (activeMode === 'estimate' && activeEstimateReport) {
+        file = buildEstimateCSVFile(
+          activeEstimateReport.title,
+          activeEstimateReport.tripDate,
+          filteredEstimateItems,
+          sanitizeExportFilename(`${activeEstimateReport.title}-estimate`, 'csv'),
+        );
+      } else if (activeMode === 'completed_trip' && activeCompletedReport) {
+        const sessionObj: ShoppingSession = completedSession || {
+          id: 'single-trip',
+          ownerId: '',
+          title: activeCompletedReport.title,
+          status: 'completed',
+          stage: 4,
+          selectedListIds: [],
+          shopNames: activeCompletedReport.shopNames,
+          estimatedTotal: activeCompletedReport.estimatedTotal,
+          calculatedActualTotal: activeCompletedReport.finalActualTotal,
+          finalActualTotal: activeCompletedReport.finalActualTotal,
+          finalAdjustmentNote: '',
+          purchasedCount: activeCompletedReport.purchasedCount,
+          pendingCount: activeCompletedReport.missedCount,
+          billCount: activeCompletedReport.billCount,
+          unverifiedBillCount: 0,
+          savingsOrOverspend: activeCompletedReport.savingsOrOverspend,
+          notes: '',
+          completedAtMs: Date.now(),
+          tripDate: activeCompletedReport.tripDate,
+        };
+        const map = activeCompletedReport.purchases?.length
+          ? { [sessionObj.id]: activeCompletedReport.purchases }
+          : {};
+        file = buildTripsCSVFile([sessionObj], map, sanitizeExportFilename(sessionObj.title, 'csv'));
+      } else if (activeMode === 'trips_report' && activeTripsReport) {
+        const targetSessions =
+          tripScope === 'single' && selectedIndividualTrip
+            ? [selectedIndividualTrip]
+            : reportSessions;
+        const map = await ensurePurchasesFor(targetSessions);
+        file = buildTripsCSVFile(targetSessions, map, sanitizeExportFilename(activeTitle, 'csv'));
+      } else {
+        // List CSV
+        file = buildEstimateCSVFile(
+          activeTitle,
+          new Date().toISOString().slice(0, 10),
+          activeItems.map((i) => ({
+            name: i.name,
+            section: i.section,
+            quantity: i.quantity,
+            unit: i.unit,
+            estimatedTotal: i.estimatedTotal,
+            status: i.purchased ? 'Purchased' : 'Pending',
+          })),
+          sanitizeExportFilename(activeTitle, 'csv'),
+        );
+      }
+
+      if (file) {
+        downloadFile(file);
+        await onLogExport?.('export_csv', `Downloaded ${activeTitle} as CSV`);
+        onCopied?.('Downloaded CSV (UTF-8 BOM) file!');
+      }
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : 'Could not generate CSV file.');
     } finally {
       setExportingAction(null);
     }
@@ -576,7 +912,7 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
     try {
       await navigator.clipboard.writeText(formattedText);
       setCopied(true);
-      onCopied?.('Copied! Ready to paste anywhere.');
+      onCopied?.('Copied to clipboard! Ready to paste anywhere.');
       window.setTimeout(() => setCopied(false), 2000);
     } catch {
       const ta = document.createElement('textarea');
@@ -588,7 +924,7 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
       try {
         document.execCommand('copy');
         setCopied(true);
-        onCopied?.('Copied! Ready to paste anywhere.');
+        onCopied?.('Copied to clipboard! Ready to paste anywhere.');
         window.setTimeout(() => setCopied(false), 2000);
       } finally {
         document.body.removeChild(ta);
@@ -601,474 +937,902 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
     try {
       await navigator.share({ title: activeTitle, text: formattedText });
     } catch {
-      // User dismissed share sheet
+      // User dismissed
     }
   };
 
-  const hasExportData =
-    activeMode === 'trips_report'
-      ? reportSessions.length > 0
-      : activeMode === 'bills_report'
-      ? Boolean(activeBillsReport?.bills.length)
-      : activeMode === 'estimate'
-      ? Boolean(activeEstimateReport?.items.length)
-      : activeMode === 'completed_trip'
-      ? Boolean(activeCompletedReport)
-      : false;
-
   const dialogContent = (
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/55 backdrop-blur-xs p-3 sm:p-4"
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-5"
       role="dialog"
       aria-modal="true"
       aria-label={heading}
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md bg-white dark:bg-[#151C25] text-[#111827] dark:text-[#F3F6FA] rounded-3xl shadow-2xl border border-[#111827]/8 dark:border-white/10 max-h-[85dvh] flex flex-col overflow-hidden sm-fade-up"
+        className="w-full max-w-2xl bg-white dark:bg-[#151C25] text-[#111827] dark:text-[#F3F6FA] rounded-3xl shadow-2xl border border-[#111827]/8 dark:border-white/10 max-h-[92dvh] flex flex-col overflow-hidden sm-fade-up"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Sticky Header */}
-        <div className="shrink-0 px-5 pt-4 pb-3 border-b border-[#111827]/7 dark:border-white/8 flex items-start justify-between gap-3 bg-white dark:bg-[#151C25]">
+        {/* Deep Emerald Studio Header */}
+        <div className="shrink-0 px-5 pt-4 pb-3.5 border-b border-[#111827]/7 dark:border-white/8 bg-[#0A5C48] text-white flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <h2 className="text-base sm:text-lg font-extrabold tracking-tight text-[#111827] dark:text-[#F3F6FA]">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-[#F2A93B] flex items-center gap-1">
+                <Sparkles className="w-3.5 h-3.5" />
+                Live Studio
+              </span>
+              <span className="text-white/40">·</span>
+              <span className="text-xs text-emerald-100 font-medium truncate">{activeTitle}</span>
+            </div>
+            <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-white mt-0.5">
               {heading}
             </h2>
-            <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] mt-0.5">{subtitle}</p>
+            <p className="text-xs text-emerald-100/80 mt-0.5 line-clamp-1">{subtitle}</p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close share dialog"
-            className="min-h-[44px] min-w-[44px] -mr-2 -mt-1 rounded-xl flex items-center justify-center text-[#5B6472] dark:text-[#9CA7B5] hover:bg-[#F4F6F9] dark:hover:bg-white/8 cursor-pointer shrink-0"
+            className="min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center text-white/80 hover:text-white hover:bg-white/10 cursor-pointer shrink-0 transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Scrollable Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto px-5 py-3.5 space-y-3.5">
+        {/* Tab Rail: Send & Share | Download & Export | Scanned Bills */}
+        <div className="shrink-0 px-5 pt-3 pb-2 bg-white dark:bg-[#151C25] border-b border-[#111827]/7 dark:border-white/8 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
+          <div className="flex items-center gap-1.5 p-1 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218]">
+            <button
+              type="button"
+              onClick={() => setActiveTab('share')}
+              className={`min-h-[36px] px-3.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                activeTab === 'share'
+                  ? 'bg-white dark:bg-[#1C2531] text-[#0A5C48] dark:text-[#5FD1B6] shadow-xs'
+                  : 'text-[#5B6472] dark:text-[#9CA7B5] hover:text-[#111827] dark:hover:text-white'
+              }`}
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              Send &amp; Share
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('download')}
+              className={`min-h-[36px] px-3.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                activeTab === 'download'
+                  ? 'bg-white dark:bg-[#1C2531] text-[#0A5C48] dark:text-[#5FD1B6] shadow-xs'
+                  : 'text-[#5B6472] dark:text-[#9CA7B5] hover:text-[#111827] dark:hover:text-white'
+              }`}
+            >
+              <Download className="w-3.5 h-3.5" />
+              Download &amp; Export
+            </button>
+            {attachedBills.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('receipts')}
+                className={`min-h-[36px] px-3.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  activeTab === 'receipts'
+                    ? 'bg-white dark:bg-[#1C2531] text-[#0A5C48] dark:text-[#5FD1B6] shadow-xs'
+                    : 'text-[#5B6472] dark:text-[#9CA7B5] hover:text-[#111827] dark:hover:text-white'
+                }`}
+              >
+                <Receipt className="w-3.5 h-3.5" />
+                Bills ({attachedBills.length})
+              </button>
+            )}
+          </div>
 
-        {/* Source switcher (shown when multiple sources exist, e.g. from Home) */}
-        {sourceOptions && sourceOptions.length > 1 && (
-          <div className="flex items-center gap-1 p-1 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] overflow-x-auto no-scrollbar">
-            {sourceOptions.map((src) => {
-              const isSelected = effectiveSource?.id === src.id;
-              return (
+          {/* Preview Format Switcher */}
+          <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#F4F6F9] dark:bg-[#0D1218]">
+            <button
+              type="button"
+              onClick={() => setPreviewMode('visual')}
+              title="View formatted visual card"
+              className={`min-h-[30px] px-2.5 rounded-md text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer ${
+                previewMode === 'visual'
+                  ? 'bg-white dark:bg-[#1C2531] text-[#0A5C48] dark:text-[#5FD1B6] shadow-xs'
+                  : 'text-[#5B6472] dark:text-[#9CA7B5]'
+              }`}
+            >
+              <Eye className="w-3 h-3" />
+              Visual Card
+            </button>
+            <button
+              type="button"
+              onClick={() => setPreviewMode('text')}
+              title="View WhatsApp formatted text"
+              className={`min-h-[30px] px-2.5 rounded-md text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer ${
+                previewMode === 'text'
+                  ? 'bg-white dark:bg-[#1C2531] text-[#0A5C48] dark:text-[#5FD1B6] shadow-xs'
+                  : 'text-[#5B6472] dark:text-[#9CA7B5]'
+              }`}
+            >
+              <FileText className="w-3 h-3" />
+              WhatsApp Text
+            </button>
+          </div>
+        </div>
+
+        {/* Scrollable Studio Content */}
+        <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4">
+          {/* Multi-Source Switcher (when multiple lists or reports exist) */}
+          {sourceOptions && sourceOptions.length > 1 && (
+            <div className="flex items-center gap-1 p-1 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] overflow-x-auto no-scrollbar">
+              {sourceOptions.map((src) => {
+                const isSelected = effectiveSource?.id === src.id;
+                return (
+                  <button
+                    key={src.id}
+                    type="button"
+                    onClick={() => setSelectedSourceId(src.id)}
+                    className={`flex-1 min-h-[38px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-white dark:bg-[#1C2531] text-[#111827] dark:text-[#F3F6FA] shadow-xs'
+                        : 'text-[#5B6472] dark:text-[#9CA7B5] hover:text-[#111827] dark:hover:text-white'
+                    }`}
+                  >
+                    {src.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Section / Store Dispatch Filter (if applicable) */}
+          {availableSections.length > 1 && (
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5">
+              <span className="text-[11px] font-bold text-[#5B6472] dark:text-[#9CA7B5] uppercase tracking-wider shrink-0">
+                Filter Section:
+              </span>
+              <button
+                type="button"
+                onClick={() => setFilterSection('all')}
+                className={`min-h-[32px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                  filterSection === 'all'
+                    ? 'bg-[#0A5C48] text-white shadow-xs'
+                    : 'bg-[#F4F6F9] dark:bg-[#0D1218] text-[#5B6472] dark:text-[#9CA7B5]'
+                }`}
+              >
+                All Sections ({rawItems.length})
+              </button>
+              {availableSections.map((sec) => (
                 <button
-                  key={src.id}
+                  key={sec}
                   type="button"
-                  onClick={() => setSelectedSourceId(src.id)}
-                  className={`flex-1 min-h-[38px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-                    isSelected
-                      ? 'bg-white dark:bg-[#1C2531] text-[#111827] dark:text-[#F3F6FA] shadow-xs'
-                      : 'text-[#5B6472] dark:text-[#9CA7B5] hover:text-[#111827] dark:hover:text-white'
+                  onClick={() => setFilterSection(sec)}
+                  className={`min-h-[32px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                    filterSection === sec
+                      ? 'bg-[#0A5C48] text-white shadow-xs'
+                      : 'bg-[#F4F6F9] dark:bg-[#0D1218] text-[#5B6472] dark:text-[#9CA7B5]'
                   }`}
                 >
-                  {src.label}
+                  {sec}
                 </button>
-              );
-            })}
-          </div>
-        )}
+              ))}
+            </div>
+          )}
 
-        {/* All vs Individual toggle for trip reports */}
-        {activeMode === 'trips_report' && reportSessions.length >= 1 && (
-          <div className="space-y-2">
+          {/* Multi-Trip Scope Switcher (All vs Single) */}
+          {activeMode === 'trips_report' && reportSessions.length >= 1 && (
+            <div className="space-y-2">
+              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218]">
+                <button
+                  type="button"
+                  onClick={() => setTripScope('all')}
+                  className={`min-h-[38px] px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                    tripScope === 'all'
+                      ? 'bg-white dark:bg-[#1C2531] text-[#0A5C48] dark:text-[#5FD1B6] shadow-xs'
+                      : 'text-[#5B6472] dark:text-[#9CA7B5]'
+                  }`}
+                >
+                  All Completed Trips ({reportSessions.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTripScope('single');
+                    if (!selectedTripId && reportSessions[0]) {
+                      setSelectedTripId(reportSessions[0].id);
+                    }
+                  }}
+                  className={`min-h-[38px] px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                    tripScope === 'single'
+                      ? 'bg-white dark:bg-[#1C2531] text-[#0A5C48] dark:text-[#5FD1B6] shadow-xs'
+                      : 'text-[#5B6472] dark:text-[#9CA7B5]'
+                  }`}
+                >
+                  Single Trip Breakdown
+                </button>
+              </div>
+
+              {tripScope === 'single' && (
+                <div className="space-y-1">
+                  <label
+                    htmlFor="share-individual-trip"
+                    className="text-[11px] font-semibold text-[#5B6472] dark:text-[#9CA7B5]"
+                  >
+                    Select trip:
+                  </label>
+                  <select
+                    id="share-individual-trip"
+                    value={selectedIndividualTrip?.id || ''}
+                    onChange={(e) => setSelectedTripId(e.target.value)}
+                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-xs font-semibold text-[#111827] dark:text-[#F3F6FA] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0A5C48]/35"
+                  >
+                    {reportSessions.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {formatDateShort(s.tripDate)} — {s.title} ({formatINR(s.finalActualTotal)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* List Options Strip */}
+          {activeMode === 'list' && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setGroupBySection((v) => !v)}
+                className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  groupBySection
+                    ? 'bg-[#0A5C48] text-white'
+                    : 'bg-[#F4F6F9] dark:bg-[#0D1218] text-[#5B6472] dark:text-[#9CA7B5]'
+                }`}
+              >
+                Group by list
+              </button>
+              {activeShowEstimate && hasEstimates && (
+                <button
+                  type="button"
+                  onClick={() => setIncludeEstimates((v) => !v)}
+                  className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                    includeEstimates
+                      ? 'bg-[#0A5C48] text-white'
+                      : 'bg-[#F4F6F9] dark:bg-[#0D1218] text-[#5B6472] dark:text-[#9CA7B5]'
+                  }`}
+                >
+                  Include est. ₹
+                </button>
+              )}
+              {activeShowRemaining && hasPurchased && (
+                <button
+                  type="button"
+                  onClick={() => setRemainingOnly((v) => !v)}
+                  className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                    remainingOnly
+                      ? 'bg-[#0A5C48] text-white'
+                      : 'bg-[#F4F6F9] dark:bg-[#0D1218] text-[#5B6472] dark:text-[#9CA7B5]'
+                  }`}
+                >
+                  Remaining only
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Report Itemized Toggle */}
+          {activeMode !== 'list' && hasReportItems && (
             <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218]">
               <button
                 type="button"
-                onClick={() => setTripScope('all')}
+                onClick={() => setIncludeReportItems(false)}
                 className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                  tripScope === 'all'
+                  !includeReportItems
                     ? 'bg-white dark:bg-[#1C2531] text-[#111827] dark:text-[#F3F6FA] shadow-xs'
                     : 'text-[#5B6472] dark:text-[#9CA7B5]'
                 }`}
               >
-                All trips ({reportSessions.length})
+                {activeMode === 'estimate' ? 'Budget summary' : 'Executive summary'}
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setTripScope('single');
-                  if (!selectedTripId && reportSessions[0]) {
-                    setSelectedTripId(reportSessions[0].id);
-                  }
-                }}
+                onClick={() => setIncludeReportItems(true)}
                 className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                  tripScope === 'single'
+                  includeReportItems
                     ? 'bg-white dark:bg-[#1C2531] text-[#111827] dark:text-[#F3F6FA] shadow-xs'
                     : 'text-[#5B6472] dark:text-[#9CA7B5]'
                 }`}
               >
-                Individual trip
+                {activeMode === 'estimate' ? 'Itemized lines' : 'Itemized breakdown'}
               </button>
             </div>
+          )}
 
-            {tripScope === 'single' && (
-              <div className="space-y-1">
-                <label
-                  htmlFor="share-individual-trip"
-                  className="text-[11px] font-semibold text-[#5B6472] dark:text-[#9CA7B5]"
-                >
-                  Choose trip
-                </label>
-                <select
-                  id="share-individual-trip"
-                  value={selectedIndividualTrip?.id || ''}
-                  onChange={(e) => setSelectedTripId(e.target.value)}
-                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-xs font-semibold text-[#111827] dark:text-[#F3F6FA] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0A5C48]/35"
-                >
-                  {reportSessions.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {formatDateShort(s.tripDate)} — {s.title} ({formatINR(s.finalActualTotal)})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Format options tailored cleanly to the active mode */}
-        {activeMode === 'list' ? (
-          <div className="flex flex-wrap gap-1.5">
-            <button
-              type="button"
-              onClick={() => setGroupBySection((v) => !v)}
-              className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                groupBySection
-                  ? 'bg-[#0A5C48] text-white'
-                  : 'bg-[#F4F6F9] dark:bg-[#0D1218] text-[#5B6472] dark:text-[#9CA7B5]'
-              }`}
-            >
-              Group by list
-            </button>
-            {activeShowEstimate && hasEstimates && (
-              <button
-                type="button"
-                onClick={() => setIncludeEstimates((v) => !v)}
-                className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                  includeEstimates
-                    ? 'bg-[#0A5C48] text-white'
-                    : 'bg-[#F4F6F9] dark:bg-[#0D1218] text-[#5B6472] dark:text-[#9CA7B5]'
-                }`}
-              >
-                Include est. ₹
-              </button>
-            )}
-            {activeShowRemaining && hasPurchased && (
-              <button
-                type="button"
-                onClick={() => setRemainingOnly((v) => !v)}
-                className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                  remainingOnly
-                    ? 'bg-[#0A5C48] text-white'
-                    : 'bg-[#F4F6F9] dark:bg-[#0D1218] text-[#5B6472] dark:text-[#9CA7B5]'
-                }`}
-              >
-                Remaining only
-              </button>
-            )}
-          </div>
-        ) : hasReportItems ? (
-          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218]">
-            <button
-              type="button"
-              onClick={() => setIncludeReportItems(false)}
-              className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                !includeReportItems
-                  ? 'bg-white dark:bg-[#1C2531] text-[#111827] dark:text-[#F3F6FA] shadow-xs'
-                  : 'text-[#5B6472] dark:text-[#9CA7B5]'
-              }`}
-            >
-              {activeMode === 'estimate' ? 'Budget summary' : 'Summary'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setIncludeReportItems(true)}
-              className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                includeReportItems
-                  ? 'bg-white dark:bg-[#1C2531] text-[#111827] dark:text-[#F3F6FA] shadow-xs'
-                  : 'text-[#5B6472] dark:text-[#9CA7B5]'
-              }`}
-            >
-              {activeMode === 'estimate' ? 'Itemized estimate' : 'Itemized report'}
-            </button>
-          </div>
-        ) : null}
-
-        {/* Prominent Direct Download bar */}
-        {(showPdfButton || showCsvButton) && (
-          <div className="rounded-2xl p-3 space-y-2 bg-[#F4F6F9] dark:bg-[#0D1218]">
+          {/* Live Preview Studio Area */}
+          <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <p className="text-[11px] font-bold uppercase tracking-wide text-[#0A5C48] dark:text-[#5FD1B6]">
-                Download file
-                {activeMode === 'trips_report'
-                  ? tripScope === 'single'
-                    ? ' · Individual trip'
-                    : ` · All trips (${reportSessions.length})`
-                  : ''}
-              </p>
-              {canNativeShareFiles && (
-                <span className="text-[11px] text-[#5B6472] dark:text-[#9CA7B5]">
-                  Direct save or Share
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[#5B6472] dark:text-[#9CA7B5]">
+                {previewMode === 'visual' ? 'Visual Card WYSIWYG Preview' : 'WhatsApp Text Preview'}
+              </span>
+              {loadingSingleItems && (
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0A5C48] dark:text-[#5FD1B6]">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  Loading items…
                 </span>
               )}
             </div>
 
-            <div className={`grid gap-2 ${showPdfButton && showCsvButton ? 'grid-cols-2' : 'grid-cols-1'}`}>
-              {showPdfButton && (
+            {previewMode === 'visual' ? (
+              /* High-Fidelity Branded Card Preview */
+              <div className="rounded-2xl border border-[#111827]/10 dark:border-white/10 bg-white dark:bg-[#1A232E] overflow-hidden shadow-sm">
+                {/* Visual Header */}
+                <div className="bg-[#0A5C48] text-white p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[#F2A93B]">✦ ShopMint</span>
+                    <span className="text-[11px] text-emerald-100/70">Verified Summary</span>
+                  </div>
+                  <h3 className="text-base sm:text-lg font-extrabold mt-1 truncate">
+                    {filterSection === 'all' ? activeTitle : `${activeTitle} (${filterSection})`}
+                  </h3>
+                  <p className="text-xs text-emerald-100/80">
+                    {activeMode === 'estimate' && activeEstimateReport
+                      ? `Planned for ${formatDateShort(activeEstimateReport.tripDate)}`
+                      : activeMode === 'completed_trip' && activeCompletedReport
+                      ? `Completed on ${formatDateShort(activeCompletedReport.tripDate)}`
+                      : activeMode === 'trips_report'
+                      ? `${reportSessions.length} Completed Trips`
+                      : `${activeItems.length} items planned`}
+                  </p>
+                </div>
+
+                {/* Visual KPI Tiles */}
+                <div className="grid grid-cols-3 divide-x divide-[#111827]/7 dark:divide-white/8 bg-[#F4F6F9] dark:bg-[#0D1218] p-3 text-center border-b border-[#111827]/7 dark:border-white/8">
+                  {activeMode === 'list' && (
+                    <>
+                      <div>
+                        <p className="text-[10px] text-[#5B6472] uppercase font-semibold">Total Items</p>
+                        <p className="text-base font-extrabold tabular-nums">{activeItems.length}</p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] text-[#5B6472] uppercase font-semibold">Sections</p>
+                        <p className="text-base font-extrabold tabular-nums">
+                          {new Set(activeItems.map((i) => i.section || 'General')).size}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] text-[#5B6472] uppercase font-semibold">Estimated</p>
+                        <p className="text-base font-extrabold text-[#0A5C48] dark:text-[#5FD1B6] tabular-nums">
+                          {formatINR(activeItems.reduce((s, i) => s + (i.estimatedTotal || 0), 0))}
+                        </p>
+                      </div>
+                    </>
+                  )}
+
+                  {activeMode === 'estimate' && activeEstimateReport && (
+                    <>
+                      <div>
+                        <p className="text-[10px] text-[#5B6472] uppercase font-semibold">Budget</p>
+                        <p className="text-base font-extrabold tabular-nums">
+                          {formatINR(activeEstimateReport.totalEstimated)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] text-[#5B6472] uppercase font-semibold">Estimated</p>
+                        <p className="text-base font-extrabold text-[#0A5C48] dark:text-[#5FD1B6] tabular-nums">
+                          {formatINR(filteredEstimateItems.reduce((s, i) => s + (i.estimatedTotal || 0), 0))}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] text-[#5B6472] uppercase font-semibold">Line Items</p>
+                        <p className="text-base font-extrabold tabular-nums">{filteredEstimateItems.length}</p>
+                      </div>
+                    </>
+                  )}
+
+                  {activeMode === 'completed_trip' && activeCompletedReport && (
+                    <>
+                      <div>
+                        <p className="text-[10px] text-[#5B6472] uppercase font-semibold">Estimated</p>
+                        <p className="text-base font-extrabold tabular-nums">
+                          {formatINR(activeCompletedReport.estimatedTotal)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] text-[#5B6472] uppercase font-semibold">Final Spent</p>
+                        <p className="text-base font-extrabold text-[#0A5C48] dark:text-[#5FD1B6] tabular-nums">
+                          {formatINR(activeCompletedReport.finalActualTotal)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] text-[#5B6472] uppercase font-semibold">
+                          {activeCompletedReport.savingsOrOverspend >= 0 ? 'Saved' : 'Overspent'}
+                        </p>
+                        <p
+                          className={`text-base font-extrabold tabular-nums ${
+                            activeCompletedReport.savingsOrOverspend >= 0
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-[#B94B12] dark:text-[#FFB48C]'
+                          }`}
+                        >
+                          {formatINR(Math.abs(activeCompletedReport.savingsOrOverspend))}
+                        </p>
+                      </div>
+                    </>
+                  )}
+
+                  {activeMode === 'trips_report' && (
+                    <>
+                      <div>
+                        <p className="text-[10px] text-[#5B6472] uppercase font-semibold">Trips</p>
+                        <p className="text-base font-extrabold tabular-nums">{reportSessions.length}</p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] text-[#5B6472] uppercase font-semibold">Total Spent</p>
+                        <p className="text-base font-extrabold text-[#0A5C48] dark:text-[#5FD1B6] tabular-nums">
+                          {formatINR(reportSessions.reduce((s, t) => s + t.finalActualTotal, 0))}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] text-[#5B6472] uppercase font-semibold">Avg / Trip</p>
+                        <p className="text-base font-extrabold tabular-nums">
+                          {formatINR(
+                            reportSessions.length
+                              ? reportSessions.reduce((s, t) => s + t.finalActualTotal, 0) / reportSessions.length
+                              : 0,
+                          )}
+                        </p>
+                      </div>
+                    </>
+                  )}
+
+                  {activeMode === 'bills_report' && activeBillsReport && (
+                    <>
+                      <div>
+                        <p className="text-[10px] text-[#5B6472] uppercase font-semibold">Total Bills</p>
+                        <p className="text-base font-extrabold tabular-nums">{activeBillsReport.bills.length}</p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] text-[#5B6472] uppercase font-semibold">Total Amount</p>
+                        <p className="text-base font-extrabold text-[#0A5C48] dark:text-[#5FD1B6] tabular-nums">
+                          {formatINR(activeBillsReport.bills.reduce((s, b) => s + (b.totalAmount || 0), 0))}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] text-[#5B6472] uppercase font-semibold">Verified</p>
+                        <p className="text-base font-extrabold tabular-nums">
+                          {activeBillsReport.bills.filter((b) => b.status === 'verified').length}
+                        </p>
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {/* Visual Line Items Preview */}
+                <div className="max-h-56 overflow-y-auto divide-y divide-[#111827]/7 dark:divide-white/8 px-4 py-2">
+                  {activeMode === 'list' && (
+                    <>
+                      {activeItems.slice(0, 15).map((item) => (
+                        <div key={item.id} className="py-2 flex items-center justify-between gap-3 text-xs">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="w-3.5 h-3.5 rounded border border-[#111827]/30 dark:border-white/30 inline-block shrink-0" />
+                            <span className="font-semibold truncate">{item.name}</span>
+                            {item.section && (
+                              <span className="text-[10px] text-[#5B6472] dark:text-[#9CA7B5] px-1.5 py-0.5 rounded bg-[#F4F6F9] dark:bg-[#0D1218]">
+                                {item.section}
+                              </span>
+                            )}
+                          </div>
+                          <span className="tabular-nums font-bold text-[#5B6472] dark:text-[#9CA7B5] shrink-0">
+                            {item.quantity} {item.unit}
+                            {includeEstimates && item.estimatedTotal ? ` · ${formatINR(item.estimatedTotal)}` : ''}
+                          </span>
+                        </div>
+                      ))}
+                      {activeItems.length > 15 && (
+                        <p className="py-2 text-[11px] text-center text-[#5B6472] dark:text-[#9CA7B5] font-semibold">
+                          + {activeItems.length - 15} more items on full list
+                        </p>
+                      )}
+                    </>
+                  )}
+
+                  {activeMode === 'estimate' && activeEstimateReport && (
+                    <>
+                      {filteredEstimateItems.slice(0, 15).map((item, idx) => (
+                        <div key={item.id || idx} className="py-2 flex items-center justify-between gap-3 text-xs">
+                          <span className="font-semibold truncate">{item.name}</span>
+                          <span className="tabular-nums font-bold text-[#0A5C48] dark:text-[#5FD1B6] shrink-0">
+                            {formatINR(item.estimatedTotal || 0)}
+                          </span>
+                        </div>
+                      ))}
+                    </>
+                  )}
+
+                  {activeMode === 'completed_trip' && (
+                    <div className="py-2 text-xs text-[#5B6472] dark:text-[#9CA7B5] space-y-1">
+                      <p>
+                        <strong>Stores:</strong> {activeCompletedReport?.shopNames.join(', ') || 'Local Store'}
+                      </p>
+                      <p>
+                        <strong>Purchased Items:</strong> {activeCompletedReport?.purchasedCount || 0}
+                      </p>
+                      {activeCompletedReport?.missedCount ? (
+                        <p>
+                          <strong>Skipped / Pending:</strong> {activeCompletedReport.missedCount}
+                        </p>
+                      ) : null}
+                      <p>
+                        <strong>Bills Attached:</strong> {attachedBills.length}
+                      </p>
+                    </div>
+                  )}
+
+                  {activeMode === 'trips_report' && (
+                    <>
+                      {reportSessions.slice(0, 10).map((s) => (
+                        <div key={s.id} className="py-2 flex items-center justify-between gap-3 text-xs">
+                          <div className="min-w-0">
+                            <p className="font-semibold truncate">{s.title}</p>
+                            <p className="text-[10px] text-[#5B6472]">{formatDateShort(s.tripDate)}</p>
+                          </div>
+                          <span className="font-extrabold tabular-nums text-[#0A5C48] dark:text-[#5FD1B6]">
+                            {formatINR(s.finalActualTotal)}
+                          </span>
+                        </div>
+                      ))}
+                    </>
+                  )}
+
+                  {activeMode === 'bills_report' && activeBillsReport && (
+                    <>
+                      {activeBillsReport.bills.slice(0, 10).map((b) => (
+                        <div key={b.id} className="py-2 flex items-center justify-between gap-3 text-xs">
+                          <div className="min-w-0">
+                            <p className="font-semibold truncate">{b.shopName || 'Store Bill'}</p>
+                            <p className="text-[10px] text-[#5B6472]">{b.purchaseDate}</p>
+                          </div>
+                          <span className="font-extrabold tabular-nums text-[#0A5C48] dark:text-[#5FD1B6]">
+                            {formatINR(b.totalAmount || 0)}
+                          </span>
+                        </div>
+                      ))}
+                    </>
+                  )}
+                </div>
+              </div>
+            ) : (
+              /* WhatsApp Monospace Text Preview */
+              <pre className="min-h-[140px] max-h-[220px] overflow-y-auto rounded-2xl bg-[#F4F6F9] dark:bg-[#0D1218] p-3 text-xs font-mono leading-relaxed whitespace-pre-wrap text-[#111827] dark:text-[#E5EBF3] tabular-nums border border-[#111827]/7 dark:border-white/8">
+                {formattedText}
+              </pre>
+            )}
+          </div>
+
+          {/* TAB 1: Send & Share Controls */}
+          {activeTab === 'share' && (
+            <div className="space-y-3.5">
+              {/* WhatsApp Recipient Selection */}
+              {onAddContact && (
+                <div className="rounded-2xl p-3 bg-[#F4F6F9] dark:bg-[#0D1218] space-y-2 border border-[#111827]/6 dark:border-white/6">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-bold text-[#111827] dark:text-[#F3F6FA] flex items-center gap-1.5">
+                      <MessageCircle className="w-3.5 h-3.5 text-[#128C7E]" />
+                      Direct WhatsApp Contact
+                      {selectedContact && (
+                        <span className="text-[#5B6472] font-normal tabular-nums">
+                          · {formatWhatsAppPhoneDisplay(selectedContact.phone)}
+                        </span>
+                      )}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAddingContact((v) => !v);
+                        setContactError(null);
+                      }}
+                      className="text-xs font-semibold text-[#0A5C48] dark:text-[#5FD1B6] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      {addingContact ? <X className="w-3.5 h-3.5" /> : <UserPlus className="w-3.5 h-3.5" />}
+                      {addingContact ? 'Cancel' : 'Add contact'}
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedContactId('')}
+                      className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                        !selectedContactId
+                          ? 'bg-[#128C7E] text-white shadow-xs'
+                          : 'bg-white dark:bg-[#1C2531] text-[#5B6472] dark:text-[#9CA7B5]'
+                      }`}
+                    >
+                      Choose in WhatsApp
+                    </button>
+                    {contacts.map((c) => {
+                      const active = selectedContactId === c.id;
+                      return (
+                        <div
+                          key={c.id}
+                          className={`inline-flex items-center rounded-lg overflow-hidden transition-colors ${
+                            active
+                              ? 'bg-[#128C7E] text-white shadow-xs'
+                              : 'bg-white dark:bg-[#1C2531] text-[#111827] dark:text-[#E5EBF3]'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setSelectedContactId(c.id)}
+                            className="min-h-[34px] pl-3 pr-1.5 text-xs font-semibold whitespace-nowrap cursor-pointer"
+                            title={formatWhatsAppPhoneDisplay(c.phone)}
+                          >
+                            {c.name}
+                          </button>
+                          {onDeleteContact && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (selectedContactId === c.id) setSelectedContactId('');
+                                onDeleteContact(c.id);
+                              }}
+                              aria-label={`Remove ${c.name}`}
+                              className={`min-h-[34px] px-2 flex items-center justify-center cursor-pointer ${
+                                active ? 'text-white/80 hover:text-white' : 'text-[#5B6472] hover:text-red-600'
+                              }`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {addingContact && (
+                    <form
+                      onSubmit={handleSaveContact}
+                      className="rounded-xl bg-white dark:bg-[#151C25] p-3 space-y-2 border border-[#111827]/8 dark:border-white/10"
+                    >
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          value={contactName}
+                          onChange={(e) => setContactName(e.target.value)}
+                          placeholder="Name (e.g. Spouse, Kirana)"
+                          className="min-h-[40px] px-3 rounded-lg bg-[#F4F6F9] dark:bg-[#0D1218] text-xs font-medium focus:outline-none focus:ring-2 focus:ring-[#128C7E]/40"
+                        />
+                        <input
+                          type="tel"
+                          inputMode="tel"
+                          value={contactPhone}
+                          onChange={(e) => setContactPhone(e.target.value)}
+                          placeholder="10-digit mobile (+91)"
+                          className="min-h-[40px] px-3 rounded-lg bg-[#F4F6F9] dark:bg-[#0D1218] text-xs font-medium tabular-nums focus:outline-none focus:ring-2 focus:ring-[#128C7E]/40"
+                        />
+                      </div>
+                      {contactError && (
+                        <p className="text-xs font-medium text-red-600 dark:text-red-300">{contactError}</p>
+                      )}
+                      <button
+                        type="submit"
+                        className="w-full min-h-[38px] px-4 rounded-lg bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4" />
+                        Save contact
+                      </button>
+                    </form>
+                  )}
+                </div>
+              )}
+
+              {/* Share Actions Grid */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {/* 1. Send via WhatsApp button */}
+                <a
+                  href={formattedText ? whatsappUrl : undefined}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-disabled={!formattedText}
+                  onClick={(e) => {
+                    if (!formattedText) e.preventDefault();
+                  }}
+                  className={`min-h-[46px] px-4 rounded-xl bg-[#128C7E] hover:bg-[#0E7468] text-white text-xs font-bold flex items-center justify-center gap-2 shadow-xs transition-colors whitespace-nowrap cursor-pointer ${
+                    formattedText ? '' : 'opacity-40 pointer-events-none'
+                  }`}
+                >
+                  <MessageCircle className="w-4 h-4 shrink-0" />
+                  {selectedContact ? `WhatsApp to ${selectedContact.name}` : 'Send formatted WhatsApp'}
+                </a>
+
+                {/* 2. Share Retina PNG Card (Native share dialog on mobile with WhatsApp / Save Image) */}
                 <button
                   type="button"
-                  disabled={!hasExportData || exportingAction !== null}
-                  onClick={() => void handleFileAction('pdf', 'download')}
-                  className="min-h-[44px] px-3 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap shadow-xs transition-colors"
+                  disabled={exportingAction !== null}
+                  onClick={() => void handleSharePNG()}
+                  className="min-h-[46px] px-4 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-bold flex items-center justify-center gap-2 shadow-xs transition-colors whitespace-nowrap cursor-pointer disabled:opacity-45"
+                >
+                  {exportingAction === 'share_png' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Image className="w-4 h-4" />
+                  )}
+                  {exportingAction === 'share_png' ? 'Generating Card…' : 'Share PNG Image Card'}
+                </button>
+              </div>
+
+              {/* Secondary Share Utilities: Copy Text & Native Share */}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={!formattedText}
+                  onClick={() => void handleCopy()}
+                  className="min-h-[42px] px-4 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap transition-colors"
+                >
+                  {copied ? <Check className="w-4 h-4 text-[#0A5C48] dark:text-[#5FD1B6]" /> : <Copy className="w-4 h-4" />}
+                  {copied ? 'Copied!' : 'Copy formatted text'}
+                </button>
+                <button
+                  type="button"
+                  disabled={!formattedText || !canNativeShare}
+                  onClick={() => void handleNativeShare()}
+                  className="min-h-[42px] px-4 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap transition-colors"
+                >
+                  <Share2 className="w-4 h-4" />
+                  Share text…
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 2: Download & Export Controls */}
+          {activeTab === 'download' && !hideFileExports && (
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {/* 1. Download PDF */}
+                <button
+                  type="button"
+                  disabled={exportingAction !== null}
+                  onClick={() => void handleDownloadPDF()}
+                  className="min-h-[46px] px-4 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-bold flex items-center justify-center gap-2 shadow-xs cursor-pointer disabled:opacity-45 whitespace-nowrap transition-colors"
                 >
                   {exportingAction === 'download_pdf' ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
                   ) : (
                     <Download className="w-4 h-4" />
                   )}
-                  {exportingAction === 'download_pdf' ? 'Downloading…' : 'Download PDF'}
+                  {exportingAction === 'download_pdf'
+                    ? 'Preparing PDF…'
+                    : activeMode === 'list'
+                    ? 'Download Checklist PDF'
+                    : 'Download Executive PDF'}
                 </button>
-              )}
-              {showCsvButton && (
+
+                {/* 2. Download Excel (.xlsx) */}
                 <button
                   type="button"
-                  disabled={!hasExportData || exportingAction !== null}
-                  onClick={() => void handleFileAction('csv', 'download')}
-                  className="min-h-[44px] px-3 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap shadow-xs transition-colors"
+                  disabled={exportingAction !== null}
+                  onClick={() => void handleDownloadXLSX()}
+                  className="min-h-[46px] px-4 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-bold flex items-center justify-center gap-2 shadow-xs cursor-pointer disabled:opacity-45 whitespace-nowrap transition-colors"
                 >
-                  {exportingAction === 'download_csv' ? (
+                  {exportingAction === 'download_xlsx' ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
                   ) : (
                     <FileSpreadsheet className="w-4 h-4" />
                   )}
-                  {exportingAction === 'download_csv' ? 'Downloading…' : 'Download CSV'}
+                  {exportingAction === 'download_xlsx' ? 'Preparing Excel…' : 'Download Excel (.xlsx)'}
                 </button>
-              )}
-            </div>
 
-            {canNativeShareFiles && (
-              <div className={`grid gap-2 ${showPdfButton && showCsvButton ? 'grid-cols-2' : 'grid-cols-1'}`}>
-                {showPdfButton && (
-                  <button
-                    type="button"
-                    disabled={!hasExportData || exportingAction !== null}
-                    onClick={() => void handleFileAction('pdf', 'share')}
-                    className="min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#151C25] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-[#0A5C48] dark:text-[#5FD1B6] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap transition-colors"
-                  >
-                    {exportingAction === 'share_pdf' ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Share2 className="w-3.5 h-3.5" />
-                    )}
-                    {exportingAction === 'share_pdf' ? 'Sharing PDF…' : 'Share PDF'}
-                  </button>
-                )}
-                {showCsvButton && (
-                  <button
-                    type="button"
-                    disabled={!hasExportData || exportingAction !== null}
-                    onClick={() => void handleFileAction('csv', 'share')}
-                    className="min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#151C25] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-[#0A5C48] dark:text-[#5FD1B6] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap transition-colors"
-                  >
-                    {exportingAction === 'share_csv' ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Share2 className="w-3.5 h-3.5" />
-                    )}
-                    {exportingAction === 'share_csv' ? 'Sharing CSV…' : 'Share CSV'}
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Preview */}
-        {formattedText ? (
-          <div className="relative">
-            <pre className="min-h-[84px] max-h-[135px] overflow-y-auto rounded-2xl bg-[#F4F6F9] dark:bg-[#0D1218] p-3 text-xs font-mono leading-relaxed whitespace-pre-wrap text-[#111827] dark:text-[#E5EBF3] tabular-nums">
-              {formattedText}
-            </pre>
-            {loadingSingleItems && (
-              <span className="absolute top-3 right-3 inline-flex items-center gap-1 text-[11px] font-semibold text-[#5B6472] dark:text-[#9CA7B5]">
-                <Loader2 className="w-3 h-3 animate-spin" />
-                Loading items…
-              </span>
-            )}
-          </div>
-        ) : (
-          <div className="rounded-2xl bg-[#F4F6F9] dark:bg-[#0D1218] p-6 text-center text-xs text-[#5B6472] dark:text-[#9CA7B5]">
-            No items to share yet.
-          </div>
-        )}
-
-        {/* Compact Recipient (Saved WhatsApp Contacts) */}
-        {onAddContact && (
-          <div className="space-y-2 pt-1 border-t border-[#111827]/7 dark:border-white/8">
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-semibold text-[#5B6472] dark:text-[#9CA7B5]">
-                WhatsApp recipient
-                {selectedContact && (
-                  <span className="font-normal tabular-nums">
-                    {' '}
-                    · {formatWhatsAppPhoneDisplay(selectedContact.phone)}
-                  </span>
-                )}
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  setAddingContact((v) => !v);
-                  setContactError(null);
-                }}
-                className="text-xs font-semibold text-[#0A5C48] dark:text-[#5FD1B6] inline-flex items-center gap-1 min-h-[32px] px-1.5 cursor-pointer whitespace-nowrap"
-              >
-                {addingContact ? <X className="w-3.5 h-3.5" /> : <UserPlus className="w-3.5 h-3.5" />}
-                {addingContact ? 'Cancel' : 'Add contact'}
-              </button>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setSelectedContactId('')}
-                className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                  !selectedContactId
-                    ? 'bg-[#128C7E] text-white'
-                    : 'bg-[#F4F6F9] dark:bg-[#0D1218] text-[#5B6472] dark:text-[#9CA7B5]'
-                }`}
-              >
-                Choose in WhatsApp
-              </button>
-              {contacts.map((c) => {
-                const active = selectedContactId === c.id;
-                return (
-                  <div
-                    key={c.id}
-                    className={`inline-flex items-center rounded-lg overflow-hidden transition-colors ${
-                      active
-                        ? 'bg-[#128C7E] text-white'
-                        : 'bg-[#F4F6F9] dark:bg-[#0D1218] text-[#111827] dark:text-[#E5EBF3]'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setSelectedContactId(c.id)}
-                      className="min-h-[36px] pl-3 pr-1.5 text-xs font-semibold whitespace-nowrap cursor-pointer"
-                      title={formatWhatsAppPhoneDisplay(c.phone)}
-                    >
-                      {c.name}
-                    </button>
-                    {onDeleteContact && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (selectedContactId === c.id) setSelectedContactId('');
-                          onDeleteContact(c.id);
-                        }}
-                        aria-label={`Remove ${c.name}`}
-                        className={`min-h-[36px] px-2 flex items-center justify-center cursor-pointer ${
-                          active ? 'text-white/80 hover:text-white' : 'text-[#5B6472] hover:text-red-600'
-                        }`}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
-            {addingContact && (
-              <form
-                onSubmit={handleSaveContact}
-                className="rounded-2xl bg-[#F4F6F9] dark:bg-[#0D1218] p-3 space-y-2"
-              >
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <input
-                    type="text"
-                    value={contactName}
-                    onChange={(e) => setContactName(e.target.value)}
-                    placeholder="Name (e.g. Kirana Shop)"
-                    className="min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#151C25] text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#128C7E]/40"
-                  />
-                  <input
-                    type="tel"
-                    inputMode="tel"
-                    value={contactPhone}
-                    onChange={(e) => setContactPhone(e.target.value)}
-                    placeholder="10-digit mobile (+91)"
-                    className="min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#151C25] text-sm font-medium tabular-nums focus:outline-none focus:ring-2 focus:ring-[#128C7E]/40"
-                  />
-                </div>
-                {contactError && (
-                  <p className="text-xs font-medium text-red-600 dark:text-red-300">{contactError}</p>
-                )}
+                {/* 3. Download CSV (UTF-8 BOM) */}
                 <button
-                  type="submit"
-                  className="w-full min-h-[42px] px-4 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  type="button"
+                  disabled={exportingAction !== null}
+                  onClick={() => void handleDownloadCSV()}
+                  className="min-h-[44px] px-4 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-[#111827] dark:text-[#F3F6FA] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-45 whitespace-nowrap transition-colors"
                 >
-                  <Plus className="w-4 h-4" />
-                  Save contact
+                  {exportingAction === 'download_csv' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <FileText className="w-4 h-4" />
+                  )}
+                  {exportingAction === 'download_csv' ? 'Preparing CSV…' : 'Download CSV (Excel ₹)'}
                 </button>
-              </form>
-            )}
-          </div>
-        )}
 
-        {exportError && (
-          <p
-            role="alert"
-            className="text-xs font-medium text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-500/12 rounded-xl px-3 py-2"
-          >
-            {exportError}
-          </p>
-        )}
+                {/* 4. Download High-Res PNG Card */}
+                <button
+                  type="button"
+                  disabled={exportingAction !== null}
+                  onClick={() => void handleDownloadPNG()}
+                  className="min-h-[44px] px-4 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-[#111827] dark:text-[#F3F6FA] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-45 whitespace-nowrap transition-colors"
+                >
+                  {exportingAction === 'download_png' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Image className="w-4 h-4" />
+                  )}
+                  {exportingAction === 'download_png' ? 'Generating Card…' : 'Download PNG Card'}
+                </button>
+              </div>
 
+              {/* Print View Trigger */}
+              <button
+                type="button"
+                onClick={() => triggerPrintView()}
+                className="w-full min-h-[42px] px-4 rounded-xl border border-[#111827]/12 dark:border-white/12 hover:bg-[#F4F6F9] dark:hover:bg-[#1B2430] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
+              >
+                <Printer className="w-4 h-4 text-[#0A5C48] dark:text-[#5FD1B6]" />
+                Print / Save as PDF via Browser
+              </button>
+            </div>
+          )}
+
+          {/* TAB 3: Scanned Bills Gallery */}
+          {activeTab === 'receipts' && (
+            <div className="space-y-3">
+              <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5]">
+                {attachedBills.length} scanned receipts attached to this record:
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-72 overflow-y-auto">
+                {attachedBills.map((b) => (
+                  <div
+                    key={b.id}
+                    className="p-3 rounded-2xl border border-[#111827]/8 dark:border-white/10 bg-[#F4F6F9] dark:bg-[#0D1218] space-y-2 flex flex-col justify-between"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="font-bold text-xs truncate">{b.shopName || 'Store Bill'}</span>
+                        <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300">
+                          {b.status}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#5B6472] mt-0.5">
+                        {b.purchaseDate} · {formatINR(b.totalAmount || 0)}
+                      </p>
+                      {b.receiptNumber && (
+                        <p className="text-[10px] text-[#5B6472]">Receipt #{b.receiptNumber}</p>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2 pt-1">
+                      {b.driveWebViewLink ? (
+                        <a
+                          href={b.driveWebViewLink}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="min-h-[32px] px-2.5 rounded-lg bg-white dark:bg-[#1C2531] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          Open Receipt
+                        </a>
+                      ) : (
+                        <span className="text-[11px] text-[#5B6472]">Receipt recorded</span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {exportError && (
+            <p
+              role="alert"
+              className="text-xs font-medium text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-500/12 rounded-xl px-3 py-2"
+            >
+              {exportError}
+            </p>
+          )}
         </div>
 
-        {/* Sticky Action Footer: WhatsApp, Copy, Share text */}
-        <div className="shrink-0 px-5 pt-3 pb-4 border-t border-[#111827]/7 dark:border-white/8 bg-white dark:bg-[#151C25] space-y-2">
-          <a
-            href={formattedText ? whatsappUrl : undefined}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-disabled={!formattedText}
-            onClick={(e) => {
-              if (!formattedText) e.preventDefault();
-            }}
-            className={`w-full min-h-[46px] px-5 rounded-2xl bg-[#128C7E] hover:bg-[#0E7468] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm transition-colors whitespace-nowrap ${
-              formattedText ? 'cursor-pointer' : 'opacity-45 pointer-events-none'
-            }`}
+        {/* Modal Sticky Bottom Bar */}
+        <div className="shrink-0 px-5 py-3 border-t border-[#111827]/7 dark:border-white/8 bg-white dark:bg-[#151C25] flex items-center justify-between gap-3">
+          <span className="text-xs text-[#5B6472] dark:text-[#9CA7B5] truncate">
+            {activeTab === 'share'
+              ? 'WhatsApp · Retina PNG Card · Copy Text'
+              : activeTab === 'download'
+              ? 'PDF · Excel (.xlsx) · CSV · Print'
+              : 'Attached Receipts & Drive links'}
+          </span>
+          <button
+            type="button"
+            onClick={onClose}
+            className="min-h-[38px] px-4 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-xs font-bold cursor-pointer transition-colors"
           >
-            <MessageCircle className="w-4 h-4 shrink-0" />
-            {selectedContact ? `Send to ${selectedContact.name} on WhatsApp` : 'Send on WhatsApp'}
-          </a>
-
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              disabled={!formattedText}
-              onClick={() => void handleCopy()}
-              className="min-h-[44px] px-4 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap"
-            >
-              {copied ? <Check className="w-4 h-4 text-[#0A5C48] dark:text-[#5FD1B6]" /> : <Copy className="w-4 h-4" />}
-              {copied ? 'Copied!' : 'Copy text'}
-            </button>
-            <button
-              type="button"
-              disabled={!formattedText || !canNativeShare}
-              onClick={() => void handleNativeShare()}
-              className="min-h-[44px] px-4 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap"
-            >
-              <Share2 className="w-4 h-4" />
-              Share text…
-            </button>
-          </div>
+            Done
+          </button>
         </div>
       </div>
     </div>
