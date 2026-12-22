@@ -75,7 +75,7 @@ export const PrivacyTermsModal: React.FC<PrivacyTermsModalProps> = ({
           {tab === 'privacy' ? (
             <>
               <p className="text-[#5C6B66] dark:text-[#A3B3AE]">
-                Effective for Shopping Hisab web app, PWA, and Android TWA APK.
+                Effective for ShopMint web app, PWA, and Android TWA APK.
               </p>
 
               <div className="rounded-2xl bg-white dark:bg-[#1E2A26] p-4 space-y-2">
@@ -84,10 +84,10 @@ export const PrivacyTermsModal: React.FC<PrivacyTermsModalProps> = ({
                   1. You own your data in your Google Drive &amp; Device
                 </p>
                 <p>
-                  Shopping Hisab stores your shopping lists, price estimates, trips, bills, and receipt photos locally on your device (IndexedDB) and, when signed in with Google, inside your own private <strong>Google Drive &rarr; Shopping Hisab</strong> folder (<code>shopping-hisab-data.json</code> plus uploaded bill images/PDFs).
+                  ShopMint stores your shopping lists, price estimates, trips, bills, and receipt photos locally on your device (IndexedDB) and, when signed in with Google, inside your own private <strong>Google Drive &rarr; Shopping Hisab</strong> folder (<code>shopping-hisab-data.json</code> plus uploaded bill images/PDFs).
                 </p>
                 <p>
-                  The app only requests the limited <code>https://www.googleapis.com/auth/drive.file</code> permission, which grants access strictly to the folder and files created by Shopping Hisab—never your other Google Drive files.
+                  The app only requests the limited <code>https://www.googleapis.com/auth/drive.file</code> permission, which grants access strictly to the folder and files created by ShopMint—never your other Google Drive files.
                 </p>
               </div>
 
@@ -116,7 +116,7 @@ export const PrivacyTermsModal: React.FC<PrivacyTermsModalProps> = ({
               <div className="rounded-2xl bg-white dark:bg-[#1E2A26] p-4 space-y-2">
                 <p className="font-bold text-sm">Personal household budgeting tool</p>
                 <p>
-                  Shopping Hisab is provided free for personal and household grocery planning, receipt auditing, and expense tracking in INR (₹).
+                  ShopMint is provided free for personal and household grocery planning, receipt auditing, and expense tracking in INR (₹).
                 </p>
               </div>
               <div className="rounded-2xl bg-white dark:bg-[#1E2A26] p-4 space-y-2">

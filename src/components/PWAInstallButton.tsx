@@ -41,7 +41,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'c
             </div>
             <div>
               <h2 className="text-base font-bold text-[#1A2421] dark:text-[#F4F1EA]">
-                Install Shopping Hisab on this device
+                Install ShopMint on this device
               </h2>
               <p className="text-xs text-[#5C6B66] dark:text-[#A3B3AE] mt-0.5 leading-relaxed">
                 Launch faster from your home screen with offline grocery list access.
@@ -69,7 +69,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'c
           >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-[#1A2421] dark:text-[#F4F1EA]">
-                Install Shopping Hisab on iOS
+                Install ShopMint on iOS
               </h3>
               <button
                 type="button"

@@ -619,7 +619,7 @@ export const PriceComparisonPanel: React.FC<PriceComparisonPanelProps> = ({
                 ))}
               </div>
               <p className="text-[11px] text-[#5C6B66]">
-                Shopping Hisab does not invent live retailer prices or stock availability. Open a store link above, then save any confirmed price as a Local Quote.
+                ShopMint does not invent live retailer prices or stock availability. Open a store link above, then save any confirmed price as a Local Quote.
               </p>
             </div>
           )}

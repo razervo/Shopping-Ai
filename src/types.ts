@@ -101,6 +101,25 @@ export const BILL_STATUS_LABELS: Record<BillStatus, string> = {
   failed: 'Extraction Failed',
 };
 
+export interface PantryQueueItem {
+  id: string;
+  name: string;
+  quantity: number;
+  unit: string;
+  category: string;
+  urgency?: 'urgent' | 'normal';
+  createdAt: number;
+  updatedAt?: number;
+}
+
+export interface WhatsAppContact {
+  id: string;
+  name: string;
+  phone: string;
+  createdAt: number;
+  updatedAt?: number;
+}
+
 export interface UserProfile {
   ownerId: string;
   displayName: string;
@@ -119,6 +138,7 @@ export interface UserProfile {
   locality?: string;
   postalCode?: string;
   preferredMarket?: string;
+  nextShopTargetDate?: string;
   driveFolderId?: string;
   driveAccountEmail?: string;
   createdAt?: unknown;

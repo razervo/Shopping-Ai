@@ -69,7 +69,7 @@ export async function requestCurrentLocation(): Promise<
       error: {
         code: 'INSECURE',
         message: 'Location access requires a secure HTTPS connection.',
-        guidance: 'Open Shopping Hisab over HTTPS or enter your PIN code and locality manually.',
+        guidance: 'Open ShopMint over HTTPS or enter your PIN code and locality manually.',
       },
     };
   }

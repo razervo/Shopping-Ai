@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { MapPin, Loader2, HardDrive, ArrowRight, Check, AlertTriangle, Crosshair } from 'lucide-react';
 import type { UserProfile } from '../types';
+import { BrandLogo, BrandWordmark } from './BrandLogo';
 import { lookupIndianPincode } from '../lib/pincode';
 import { validateProfileLocation } from '../lib/validation';
 import {
@@ -146,18 +147,11 @@ export const ProfileSetupView: React.FC<ProfileSetupViewProps> = ({
   return (
     <div className="min-h-screen bg-[#F4F6F9] dark:bg-[#0D1218] text-[#111827] dark:text-[#F3F6FA] px-4 py-8 sm:py-12">
       <div className="max-w-lg mx-auto space-y-6">
-        <div className="flex items-center gap-3">
-          <img
-            src="/src/assets/images/shopping_hisab_mark_1797657753377.jpg"
-            alt="Shopping Hisab"
-            referrerPolicy="no-referrer"
-            className="w-10 h-10 rounded-xl object-cover"
-          />
+        <div className="flex items-center gap-3.5">
+          <BrandLogo animated className="w-11 h-11 shrink-0" />
           <div>
-            <p className="text-xs font-semibold text-[#0A5C48] dark:text-[#5FD1B6]">
-              One-time setup
-            </p>
-            <h1 className="text-xl font-extrabold tracking-tight">
+            <BrandWordmark tone="auto" size="sm" />
+            <h1 className="text-xl font-extrabold tracking-tight mt-0.5">
               Set your shopping location
             </h1>
           </div>

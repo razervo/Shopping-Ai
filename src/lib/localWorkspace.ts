@@ -3,11 +3,13 @@ import {
   type Bill,
   type EstimateVersion,
   type LocalQuote,
+  type PantryQueueItem,
   type PriceHistoryEntry,
   type ShoppingItem,
   type ShoppingList,
   type ShoppingSession,
   type UserProfile,
+  type WhatsAppContact,
 } from '../types';
 import { computeTripAccountingPaise, fromPaise } from './money';
 import { makeItemKey, makeSafeId, normalizePrice, todayISO } from './units';
@@ -30,6 +32,8 @@ export interface DriveWorkspaceSnapshot {
   localQuotes: LocalQuote[];
   estimateVersions: EstimateVersion[];
   purchasesBySession: Record<string, ActualPurchase[]>;
+  pantryQueue?: PantryQueueItem[];
+  whatsappContacts?: WhatsAppContact[];
 }
 
 export interface StoredWorkspaceRecord {
@@ -119,6 +123,8 @@ export function buildWorkspaceSnapshot(params: {
   localQuotes: LocalQuote[];
   estimateVersions: EstimateVersion[];
   purchasesBySession: Record<string, ActualPurchase[]>;
+  pantryQueue?: PantryQueueItem[];
+  whatsappContacts?: WhatsAppContact[];
 }): DriveWorkspaceSnapshot {
   return sanitizeValue({
     schemaVersion: 1,
@@ -133,6 +139,8 @@ export function buildWorkspaceSnapshot(params: {
     localQuotes: params.localQuotes,
     estimateVersions: params.estimateVersions,
     purchasesBySession: params.purchasesBySession,
+    pantryQueue: params.pantryQueue || [],
+    whatsappContacts: params.whatsappContacts || [],
   });
 }
 
@@ -222,6 +230,8 @@ export function mergeWorkspaceSnapshots(
       older.estimateVersions as Array<EstimateVersion & { updatedAt?: unknown }>,
     ),
     purchasesBySession,
+    pantryQueue: mergeById(newer.pantryQueue || [], older.pantryQueue || []),
+    whatsappContacts: mergeById(newer.whatsappContacts || [], older.whatsappContacts || []),
   });
 }
 

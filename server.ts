@@ -51,7 +51,7 @@ function requireAppHeader(req: Request, res: Response, next: NextFunction) {
 function getAiConfig() {
   return {
     apiKey: process.env.GEMINI_API_KEY,
-    model: process.env.GEMINI_MODEL || 'gemini-helium',
+    model: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
     userAgent: 'aistudio-build',
   };
 }

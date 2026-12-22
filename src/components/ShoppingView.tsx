@@ -16,11 +16,14 @@ import {
   FolderPlus,
   Camera,
   Lock,
-  Download,
-  FileSpreadsheet,
   ReceiptText,
   Scale,
   Ban,
+  RotateCcw,
+  Share2,
+  Download,
+  Minus,
+  Bell,
 } from 'lucide-react';
 import {
   BILL_STATUS_LABELS,
@@ -35,16 +38,17 @@ import {
   type EstimateVersion,
   type ItemStatus,
   type LocalQuote,
+  type PantryQueueItem,
   type PriceHistoryEntry,
   type ShoppingItem,
   type ShoppingList,
   type ShoppingSession,
   type UserProfile,
+  type WhatsAppContact,
 } from '../types';
 import { convertUnitPrice, formatDateShort, formatINR, guessCategory, makeItemKey, todayISO } from '../lib/units';
 import { computeTripAccountingPaise, fromPaise } from '../lib/money';
 import { estimatePricesWithAI } from '../lib/api';
-import { exportTripsCSV, exportTripsPDF } from '../lib/exports';
 import {
   canEnterStage,
   computeItemsSignature,
@@ -68,6 +72,10 @@ import { compareActualPurchases, compareShoppingItems } from '../lib/itemCompari
 import { PriceComparisonPanel } from './PriceComparisonPanel';
 import { ItemComparisonPanel } from './ItemComparisonPanel';
 import { StatusBadge } from './StatusBadge';
+import { CoachTipBanner } from './CoachTipBanner';
+import { ShareListSheet, type ShareSourceMode } from './ShareListSheet';
+import { RunningLowReminderModal } from './RunningLowReminderModal';
+import { buildSessionReportInput, fromShoppingItems } from '../lib/shareList';
 import {
   getBillStatusTone,
   getItemStatusTone,
@@ -198,13 +206,22 @@ interface ShoppingViewProps {
   onOpenCompletedTrip?: (session: ShoppingSession) => void;
   onLoadPurchases?: (sessionId: string) => Promise<ActualPurchase[]>;
   onLogExport?: (kind: 'export_csv' | 'export_pdf', summary: string) => Promise<void>;
+  coachTipStep?: number | null;
+  onCoachNext?: () => void;
+  onCoachSkip?: () => void;
+  whatsappContacts?: WhatsAppContact[];
+  onAddWhatsAppContact?: (input: { name: string; phone: string }) => void;
+  onDeleteWhatsAppContact?: (id: string) => void;
+  pantryQueue?: PantryQueueItem[];
+  onRemovePantryItems?: (ids: string[]) => void;
+  onNotify?: (msg: string) => void;
 }
 
 const STAGES = [
-  { id: 1, label: 'Plan' },
-  { id: 2, label: 'Estimate' },
-  { id: 3, label: 'Shop' },
-  { id: 4, label: 'Review & Finish' },
+  { id: 1, label: 'Plan', shortLabel: 'Plan' },
+  { id: 2, label: 'Estimate', shortLabel: 'Est.' },
+  { id: 3, label: 'Shop', shortLabel: 'Shop' },
+  { id: 4, label: 'Review & Finish', shortLabel: 'Finish' },
 ];
 
 const QUICK_TRIP_NAMES = ['Monthly Grocery', 'Weekly Shopping', 'Household Shopping'];
@@ -248,12 +265,29 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
   onOpenCompletedTrip,
   onLoadPurchases,
   onLogExport,
+  coachTipStep = null,
+  onCoachNext,
+  onCoachSkip,
+  whatsappContacts = [],
+  onAddWhatsAppContact,
+  onDeleteWhatsAppContact,
+  pantryQueue = [],
+  onRemovePantryItems,
+  onNotify,
 }) => {
   const [stage, setStage] = useState<number>(activeSession?.stage || 1);
-  const [planSubStep, setPlanSubStep] = useState<'lists' | 'items' | 'review'>('lists');
+  const [planSubStep, setPlanSubStep] = useState<'lists' | 'items' | 'review'>('items');
+  const [stage1Filter, setStage1Filter] = useState<'all' | 'incomplete'>('all');
   const [selectedListId, setSelectedListId] = useState<string>('all');
   const [showCreateTrip, setShowCreateTrip] = useState<boolean>(false);
   const [showCompare, setShowCompare] = useState<boolean>(false);
+  const [shareSheetOpen, setShareSheetOpen] = useState<boolean>(false);
+  const [shareSheetMode, setShareSheetMode] = useState<ShareSourceMode>('list');
+  const [queuedPantryIds, setQueuedPantryIds] = useState<string[]>([]);
+  const [pantryReminderOpen, setPantryReminderOpen] = useState<boolean>(false);
+  const [pantryReminderHandled, setPantryReminderHandled] = useState<boolean>(false);
+  const [prefilledEstUnitPrice, setPrefilledEstUnitPrice] = useState<number | null>(null);
+  const [addingBuyAgainKey, setAddingBuyAgainKey] = useState<string | null>(null);
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -261,6 +295,16 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
   const [newTripTitle, setNewTripTitle] = useState('');
   const [newTripDate, setNewTripDate] = useState(todayISO());
   const [newTripNotes, setNewTripNotes] = useState('');
+  const [tripCreateMode, setTripCreateMode] = useState<'reuse' | 'fresh'>(
+    lists.length > 0 ? 'reuse' : 'fresh',
+  );
+  const [selectedTemplateListIds, setSelectedTemplateListIds] = useState<string[]>(() =>
+    lists.map((l) => l.id),
+  );
+  const [lastTripMissed, setLastTripMissed] = useState<ActualPurchase[]>([]);
+  const [lastTripTitle, setLastTripTitle] = useState<string>('');
+  const [queuedMissedIds, setQueuedMissedIds] = useState<string[]>([]);
+  const [addingMissedKey, setAddingMissedKey] = useState<string | null>(null);
   const [tripFormAttempted, setTripFormAttempted] = useState(false);
   const [creatingTrip, setCreatingTrip] = useState(false);
   const [confirmDeleteTripId, setConfirmDeleteTripId] = useState<string | null>(null);
@@ -286,7 +330,9 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
   // Stage 2 Estimate state
   const [estimating, setEstimating] = useState(false);
   const [estimateNotice, setEstimateNotice] = useState<string | null>(null);
+  const [estimateError, setEstimateError] = useState<string | null>(null);
   const [editingEstItemId, setEditingEstItemId] = useState<string | null>(null);
+  const [editEstValue, setEditEstValue] = useState<string>('');
 
   // Stage 3 Shop state
   const [expandedShopItemId, setExpandedShopItemId] = useState<string | null>(null);
@@ -326,6 +372,60 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
     () => sessions.filter((s) => s.status !== 'completed'),
     [sessions],
   );
+  const lastCompletedTrip = useMemo(() => {
+    const done = sessions.filter((s) => s.status === 'completed');
+    if (done.length === 0) return null;
+    return [...done].sort(
+      (a, b) =>
+        (Number(b.completedAtMs) || Number(b.createdAt) || 0) -
+        (Number(a.completedAtMs) || Number(a.createdAt) || 0),
+    )[0];
+  }, [sessions]);
+
+  // Keep selected template lists synced when lists exist
+  useEffect(() => {
+    if (lists.length === 0) {
+      setTripCreateMode('fresh');
+      setSelectedTemplateListIds([]);
+      return;
+    }
+    setSelectedTemplateListIds((prev) => {
+      const liveIds = new Set(lists.map((l) => l.id));
+      const kept = prev.filter((id) => liveIds.has(id));
+      return kept.length > 0 ? kept : lists.map((l) => l.id);
+    });
+  }, [lists]);
+
+  // Load missed/unbought items from the most recent completed trip
+  useEffect(() => {
+    let cancelled = false;
+    if (!lastCompletedTrip || !onLoadPurchases) {
+      setLastTripMissed([]);
+      setLastTripTitle('');
+      return;
+    }
+    setLastTripTitle(lastCompletedTrip.title);
+    onLoadPurchases(lastCompletedTrip.id)
+      .then((rows) => {
+        if (cancelled) return;
+        const missed = rows.filter(
+          (r) =>
+            r.itemName.trim().length > 0 &&
+            (r.status === 'not_purchased' ||
+              r.status === 'unavailable' ||
+              r.status === 'partial' ||
+              r.status === 'pending'),
+        );
+        setLastTripMissed(missed);
+      })
+      .catch(() => {
+        if (!cancelled) setLastTripMissed([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [lastCompletedTrip, onLoadPurchases]);
+
   const listMap = useMemo(() => new Map(lists.map((l) => [l.id, l])), [lists]);
 
   const activeListIds = useMemo(() => {
@@ -407,9 +507,126 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
   const estimateOutdated = isEstimateOutdated(activeSession, tripItems);
 
   const visibleItemsInStage1 = useMemo(() => {
-    if (selectedListId === 'all') return tripItems;
-    return items.filter((i) => i.listId === selectedListId);
-  }, [selectedListId, tripItems, items]);
+    const base =
+      selectedListId === 'all' ? tripItems : items.filter((i) => i.listId === selectedListId);
+    if (stage1Filter === 'incomplete') {
+      return base.filter((i) => getItemMissingFields(i).length > 0);
+    }
+    return base;
+  }, [selectedListId, tripItems, items, stage1Filter]);
+
+  // Auto-open Running low reminder popup inside Create Trip whenever saved notes exist
+  const isCreateTripVisible = !activeSession || showCreateTrip;
+  useEffect(() => {
+    if (isCreateTripVisible && pantryQueue.length > 0 && !pantryReminderHandled) {
+      setPantryReminderOpen(true);
+    }
+    if (!isCreateTripVisible) {
+      setPantryReminderHandled(false);
+    }
+  }, [isCreateTripVisible, pantryQueue.length, pantryReminderHandled]);
+
+  // Smart auto-fill memory from past purchases + local quotes
+  const historyMemory = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        name: string;
+        quantity: number;
+        unit: string;
+        category: string;
+        unitPrice: number;
+        lastTotal: number;
+        shopName: string;
+        count: number;
+        lastDate: string;
+      }
+    >();
+    const sorted = [...priceHistory].sort((a, b) =>
+      (b.purchasedDate || '').localeCompare(a.purchasedDate || ''),
+    );
+    for (const ph of sorted) {
+      const k = ph.itemKey || makeItemKey(ph.itemName);
+      if (!k) continue;
+      const existing = map.get(k);
+      if (!existing) {
+        const qty = ph.originalQuantity > 0 ? ph.originalQuantity : 1;
+        const unitPrice = ph.originalTotal > 0 ? Number((ph.originalTotal / qty).toFixed(2)) : 0;
+        map.set(k, {
+          key: k,
+          name: ph.itemName,
+          quantity: qty,
+          unit: ph.originalUnit || 'unit',
+          category: ph.category || guessCategory(ph.itemName),
+          unitPrice,
+          lastTotal: ph.originalTotal || 0,
+          shopName: ph.shopName || '',
+          count: 1,
+          lastDate: ph.purchasedDate || '',
+        });
+      } else {
+        existing.count += 1;
+      }
+    }
+    for (const q of localQuotes) {
+      const k = q.itemKey || makeItemKey(q.itemName);
+      if (!k || map.has(k)) continue;
+      const qty = q.quantity > 0 ? q.quantity : 1;
+      map.set(k, {
+        key: k,
+        name: q.itemName,
+        quantity: qty,
+        unit: q.unit || 'unit',
+        category: guessCategory(q.itemName),
+        unitPrice: q.priceTotal > 0 ? Number((q.priceTotal / qty).toFixed(2)) : 0,
+        lastTotal: q.priceTotal || 0,
+        shopName: q.shopName || '',
+        count: 1,
+        lastDate: q.checkedDate || '',
+      });
+    }
+    return map;
+  }, [priceHistory, localQuotes]);
+
+  const smartMatch = useMemo(() => {
+    const q = makeItemKey(itemName);
+    if (q.length < 2) return null;
+    const exact = historyMemory.get(q);
+    if (exact) return exact;
+    let best: ReturnType<typeof historyMemory.get> = undefined;
+    for (const entry of historyMemory.values()) {
+      if (entry.key.startsWith(q) || makeItemKey(entry.name).includes(q)) {
+        if (!best || entry.count > best.count) best = entry;
+      }
+    }
+    return best || null;
+  }, [itemName, historyMemory]);
+
+  const frequentBuyAgain = useMemo(() => {
+    const existingKeys = new Set(tripItems.map((i) => makeItemKey(i.name)));
+    return Array.from(historyMemory.values())
+      .filter((entry) => !existingKeys.has(entry.key))
+      .sort((a, b) => b.count - a.count || b.lastDate.localeCompare(a.lastDate))
+      .slice(0, 8);
+  }, [historyMemory, tripItems]);
+
+  const groupedStage1Items = useMemo(() => {
+    const orderMap = new Map<string, number>();
+    GROCERY_CATEGORIES.forEach((c, idx) => orderMap.set(c, idx));
+    const groups = new Map<string, ShoppingItem[]>();
+    for (const item of visibleItemsInStage1) {
+      const cat = item.category || guessCategory(item.name) || 'Other';
+      const list = groups.get(cat) || [];
+      list.push(item);
+      groups.set(cat, list);
+    }
+    return Array.from(groups.entries()).sort((a, b) => {
+      const oa = orderMap.get(a[0]) ?? 99;
+      const ob = orderMap.get(b[0]) ?? 99;
+      return oa - ob || a[0].localeCompare(b[0]);
+    });
+  }, [visibleItemsInStage1]);
 
   const finalTotalToUse =
     manualAdjustedTotal.trim() !== ''
@@ -421,21 +638,68 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
   const isZeroPurchaseTrip = shopCheck.purchasedCount === 0;
   const needsNoBillManualConfirm = !isZeroPurchaseTrip && billsCheck.verifiedBills.length === 0;
 
-  // Build explicit human-readable blockers for Finish Trip button gating
-  const finishBlockers: string[] = [];
-  if (!shopCheck.ready && shopCheck.message) finishBlockers.push(shopCheck.message);
-  if (!billsCheck.ready && billsCheck.message) finishBlockers.push(billsCheck.message);
+  // Build explicit human-readable blockers with direct jump actions for Finish Trip button gating
+  const finishBlockers: Array<{
+    message: string;
+    actionLabel?: string;
+    onAction?: () => void;
+  }> = [];
+  if (!shopCheck.ready && shopCheck.message) {
+    finishBlockers.push({
+      message: shopCheck.message,
+      actionLabel: 'Go to Shop',
+      onAction: () => void navigateToStage(3),
+    });
+  }
+  if (!billsCheck.ready && billsCheck.message) {
+    finishBlockers.push({
+      message: billsCheck.message,
+      actionLabel: 'Review bills',
+      onAction: () => {
+        const el = document.getElementById('stage-4-bills');
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      },
+    });
+  }
   if (needsNoBillManualConfirm && !confirmNoBillManual) {
-    finishBlockers.push('Confirm “I have no bill / Enter spending manually” (or add & verify a receipt).');
+    finishBlockers.push({
+      message: 'Confirm “I have no bill / Enter spending manually” (or add & verify a receipt).',
+      actionLabel: 'Confirm below',
+      onAction: () => {
+        const el = document.getElementById('stage-4-confirmations');
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      },
+    });
   }
   if (hasTotalDifference && !confirmDiffAck) {
-    finishBlockers.push('Acknowledge the difference between calculated total and manual final total.');
+    finishBlockers.push({
+      message: 'Acknowledge the difference between calculated total and manual final total.',
+      actionLabel: 'Review diff',
+      onAction: () => {
+        const el = document.getElementById('stage-4-confirmations');
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      },
+    });
   }
   if (isZeroPurchaseTrip && !confirmZeroPurchases) {
-    finishBlockers.push('Confirm finishing with ₹0 expenditure (no items bought).');
+    finishBlockers.push({
+      message: 'Confirm finishing with ₹0 expenditure (no items bought).',
+      actionLabel: 'Confirm below',
+      onAction: () => {
+        const el = document.getElementById('stage-4-confirmations');
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      },
+    });
   }
   if (!confirmSummaryReviewed) {
-    finishBlockers.push('Tick the final summary review confirmation checkbox above.');
+    finishBlockers.push({
+      message: 'Tick the final summary review confirmation checkbox above.',
+      actionLabel: 'Tick box',
+      onAction: () => {
+        const el = document.getElementById('stage-4-confirmations');
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      },
+    });
   }
 
   const canFinishTrip =
@@ -494,6 +758,30 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
     }
   };
 
+  // Helper to add a missed item from the last completed trip into a target list
+  const addMissedItemToList = async (missed: ActualPurchase, targetListId: string) => {
+    const qty =
+      missed.status === 'partial' && missed.plannedQuantity > missed.quantityPurchased
+        ? Number((missed.plannedQuantity - missed.quantityPurchased).toFixed(2))
+        : missed.plannedQuantity > 0
+        ? missed.plannedQuantity
+        : 1;
+    await onAddItem({
+      listId: targetListId,
+      name: missed.itemName.trim(),
+      quantity: qty,
+      unit: missed.unit || 'piece',
+      category: missed.category || guessCategory(missed.itemName),
+      notes: missed.status === 'partial' ? 'Remaining from last trip' : 'Missed on last trip',
+      estimatedUnitPrice:
+        missed.estimatedUnitPrice > 0
+          ? missed.estimatedUnitPrice
+          : missed.unitPrice > 0
+          ? missed.unitPrice
+          : undefined,
+    });
+  };
+
   // -------------------- CREATE TRIP SCREEN --------------------
   const handleCreateTripSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -504,18 +792,83 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
 
     setCreatingTrip(true);
     try {
+      let chosenListIds: string[] = [];
+      const shouldStartFresh = tripCreateMode === 'fresh' || lists.length === 0;
+      if (shouldStartFresh) {
+        const freshList = await onCreateList(`${newTripTitle.trim()} List`);
+        chosenListIds = [freshList.id];
+      } else {
+        const picked = selectedTemplateListIds.filter((id) => lists.some((l) => l.id === id));
+        chosenListIds = picked.length > 0 ? picked : lists.map((l) => l.id);
+      }
+
       const created = await onCreateNewTrip({
         title: newTripTitle.trim(),
         tripDate: newTripDate,
         notes: newTripNotes.trim(),
-        selectedListIds: lists.map((l) => l.id),
+        selectedListIds: chosenListIds,
       });
+
+      // Add any missed items the user queued from the last trip
+      const targetListId = chosenListIds[0];
+      if (targetListId && queuedMissedIds.length > 0) {
+        const existingKeys = new Set(
+          items
+            .filter((i) => chosenListIds.includes(i.listId))
+            .map((i) => makeItemKey(i.name)),
+        );
+        for (const id of queuedMissedIds) {
+          const missed = lastTripMissed.find((m) => m.id === id);
+          if (!missed) continue;
+          const key = makeItemKey(missed.itemName);
+          if (shouldStartFresh || !existingKeys.has(key)) {
+            await addMissedItemToList(missed, targetListId);
+            existingKeys.add(key);
+          }
+        }
+      }
+
+      // Add any Running low note items selected in the reminder popup, then remove ONLY those added items from the note
+      const addedPantryIds: string[] = [];
+      if (targetListId && queuedPantryIds.length > 0) {
+        const existingKeys = new Set(
+          items
+            .filter((i) => chosenListIds.includes(i.listId))
+            .map((i) => makeItemKey(i.name)),
+        );
+        for (const id of queuedPantryIds) {
+          const note = pantryQueue.find((n) => n.id === id);
+          if (!note) continue;
+          const key = makeItemKey(note.name);
+          const mem = historyMemory.get(key);
+          if (shouldStartFresh || !existingKeys.has(key)) {
+            await onAddItem({
+              listId: targetListId,
+              name: note.name,
+              quantity: note.quantity || mem?.quantity || 1,
+              unit: note.unit || mem?.unit || 'piece',
+              category: note.category || mem?.category || guessCategory(note.name),
+              notes: note.urgency === 'urgent' ? 'Urgent from Running low note' : 'From Running low note',
+              estimatedUnitPrice: mem && mem.unitPrice > 0 ? mem.unitPrice : undefined,
+            });
+            existingKeys.add(key);
+          }
+          addedPantryIds.push(id);
+        }
+        if (addedPantryIds.length > 0) {
+          onRemovePantryItems?.(addedPantryIds);
+        }
+      }
+
       setNewTripTitle('');
       setNewTripNotes('');
+      setQueuedMissedIds([]);
+      setQueuedPantryIds([]);
+      setPantryReminderHandled(false);
       setTripFormAttempted(false);
       setShowCreateTrip(false);
       setStage(1);
-      setPlanSubStep(lists.length === 0 ? 'lists' : 'items');
+      setPlanSubStep('items');
       onSelectActiveSession(created.id);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not create trip.');
@@ -527,25 +880,6 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
   // -------------------- COMPLETED SUMMARY --------------------
   if (completedSummary) {
     const saved = completedSummary.savingsOrOverspend >= 0;
-    const exportSingle = async (fmt: 'csv' | 'pdf') => {
-      const rows =
-        completedPurchasesSnapshot.length > 0
-          ? completedPurchasesSnapshot
-          : onLoadPurchases
-          ? await onLoadPurchases(completedSummary.id)
-          : [];
-      if (completedPurchasesSnapshot.length === 0 && rows.length > 0) {
-        setCompletedPurchasesSnapshot(rows);
-      }
-      const map = { [completedSummary.id]: rows };
-      if (fmt === 'csv') {
-        exportTripsCSV([completedSummary], map, `${completedSummary.title.replace(/\s+/g, '-')}.csv`);
-        await onLogExport?.('export_csv', `Exported ${completedSummary.title}`);
-      } else {
-        exportTripsPDF(completedSummary.title, [completedSummary], map, `${completedSummary.title.replace(/\s+/g, '-')}.pdf`);
-        await onLogExport?.('export_pdf', `Exported ${completedSummary.title}`);
-      }
-    };
 
     return (
       <div className="max-w-2xl mx-auto space-y-5 pb-24 lg:pb-8">
@@ -662,22 +996,34 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => void exportSingle('csv')}
-              className="min-h-[44px] px-4 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              onClick={() => setShareSheetOpen(true)}
+              className="sm:col-span-2 min-h-[46px] px-4 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-sm font-bold text-[#0A5C48] dark:text-[#5FD1B6] inline-flex items-center justify-center gap-2 cursor-pointer transition-colors whitespace-nowrap"
             >
-              <FileSpreadsheet className="w-4 h-4" />
-              Export CSV
-            </button>
-            <button
-              type="button"
-              onClick={() => void exportSingle('pdf')}
-              className="min-h-[44px] px-4 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <Download className="w-4 h-4" />
-              Export PDF
+              <Share2 className="w-4 h-4 shrink-0" />
+              <span>Share &amp; Download</span>
+              <Download className="w-4 h-4 shrink-0" />
             </button>
           </div>
         </section>
+
+        <ShareListSheet
+          open={shareSheetOpen}
+          onClose={() => setShareSheetOpen(false)}
+          title={completedSummary.title || 'Completed Trip'}
+          mode="completed_trip"
+          completedSession={completedSummary}
+          completedReport={buildSessionReportInput(
+            completedSummary,
+            completedPurchasesSnapshot,
+            completedBillsSnapshot,
+          )}
+          contacts={whatsappContacts}
+          onAddContact={onAddWhatsAppContact}
+          onDeleteContact={onDeleteWhatsAppContact}
+          onLoadPurchases={onLoadPurchases}
+          onLogExport={onLogExport}
+          onCopied={onNotify}
+        />
       </div>
     );
   }
@@ -768,6 +1114,173 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
             />
           </div>
 
+          {/* Reuse saved template vs Start fresh choice */}
+          {lists.length > 0 && (
+            <div className="space-y-2.5 pt-1">
+              <p className="text-xs font-semibold text-[#111827] dark:text-[#E5EBF3]">
+                Starting list
+              </p>
+              <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218]">
+                <button
+                  type="button"
+                  onClick={() => setTripCreateMode('reuse')}
+                  className={`min-h-[42px] px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                    tripCreateMode === 'reuse'
+                      ? 'bg-[#0A5C48] text-white'
+                      : 'text-[#5B6472] dark:text-[#9CA7B5]'
+                  }`}
+                >
+                  Reuse saved list
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTripCreateMode('fresh')}
+                  className={`min-h-[42px] px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                    tripCreateMode === 'fresh'
+                      ? 'bg-[#0A5C48] text-white'
+                      : 'text-[#5B6472] dark:text-[#9CA7B5]'
+                  }`}
+                >
+                  Start fresh
+                </button>
+              </div>
+              {tripCreateMode === 'reuse' ? (
+                <div className="space-y-1.5 rounded-xl bg-[#F4F6F9]/70 dark:bg-[#0D1218]/70 p-3">
+                  <p className="text-[11px] text-[#5B6472] dark:text-[#9CA7B5]">
+                    Choose which template lists to carry into this trip:
+                  </p>
+                  <div className="space-y-1.5">
+                    {lists.map((l) => {
+                      const count = items.filter((i) => i.listId === l.id).length;
+                      const checked = selectedTemplateListIds.includes(l.id);
+                      return (
+                        <label
+                          key={l.id}
+                          className="flex items-center justify-between gap-2 text-xs py-1 px-1.5 rounded-lg hover:bg-white/60 dark:hover:bg-white/5 cursor-pointer"
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                setSelectedTemplateListIds((prev) =>
+                                  e.target.checked
+                                    ? Array.from(new Set([...prev, l.id]))
+                                    : prev.filter((id) => id !== l.id),
+                                );
+                              }}
+                              className="w-4 h-4 accent-[#0A5C48]"
+                            />
+                            <span className="font-semibold truncate text-[#111827] dark:text-[#F3F6FA]">
+                              {l.name}
+                            </span>
+                          </span>
+                          <span className="text-[11px] text-[#5B6472] dark:text-[#9CA7B5] tabular-nums shrink-0">
+                            {count} item{count === 1 ? '' : 's'}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
+                <p className="text-[11px] text-[#5B6472] dark:text-[#9CA7B5] px-1">
+                  Creates a brand-new empty list for this trip. Your existing saved lists stay safe as templates.
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Missed / unbought items from the last completed trip */}
+          {lastTripMissed.length > 0 && (
+            <div className="rounded-2xl bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200/80 dark:border-amber-800/50 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-amber-950 dark:text-amber-100 flex items-center gap-1.5">
+                    <RotateCcw className="w-3.5 h-3.5 text-[#E05A16] shrink-0" />
+                    Missed from last trip ({lastTripMissed.length})
+                  </p>
+                  <p className="text-[11px] text-amber-900/75 dark:text-amber-200/80 truncate">
+                    From {lastTripTitle}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const allIds = lastTripMissed.map((m) => m.id);
+                    const allQueued = allIds.every((id) => queuedMissedIds.includes(id));
+                    setQueuedMissedIds(allQueued ? [] : allIds);
+                  }}
+                  className="min-h-[34px] px-3 rounded-lg bg-[#0A5C48] text-white text-[11px] font-bold shrink-0 cursor-pointer"
+                >
+                  {lastTripMissed.every((m) => queuedMissedIds.includes(m.id))
+                    ? 'Remove all'
+                    : 'Add all'}
+                </button>
+              </div>
+              <div className="divide-y divide-amber-200/60 dark:divide-amber-800/40 max-h-48 overflow-y-auto">
+                {lastTripMissed.map((m) => {
+                  const queued = queuedMissedIds.includes(m.id);
+                  const qtyLabel =
+                    m.status === 'partial' && m.plannedQuantity > m.quantityPurchased
+                      ? `${Number((m.plannedQuantity - m.quantityPurchased).toFixed(2))} ${m.unit || 'unit'} left`
+                      : `${m.plannedQuantity || 1} ${m.unit || 'unit'}`;
+                  return (
+                    <div
+                      key={m.id}
+                      className="py-2 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-semibold text-amber-950 dark:text-amber-100 truncate">
+                          {m.itemName}
+                        </p>
+                        <p className="text-[11px] text-amber-900/75 dark:text-amber-200/75 tabular-nums">
+                          {qtyLabel} · {ITEM_STATUS_LABELS[m.status]}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setQueuedMissedIds((prev) =>
+                            queued ? prev.filter((id) => id !== m.id) : [...prev, m.id],
+                          )
+                        }
+                        className={`min-h-[32px] px-3 rounded-lg text-[11px] font-bold shrink-0 cursor-pointer ${
+                          queued
+                            ? 'bg-[#0A5C48] text-white'
+                            : 'bg-white dark:bg-[#151C25] text-[#0A5C48] dark:text-[#5FD1B6] border border-[#0A5C48]/25'
+                        }`}
+                      >
+                        {queued ? 'Added ✓' : 'Add'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Compact summary when Running low note items are queued or skipped */}
+          {pantryQueue.length > 0 && (
+            <div className="rounded-2xl bg-[#0A5C48]/6 dark:bg-[#5FD1B6]/10 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+              <span className="inline-flex items-center gap-2 min-w-0 font-semibold text-[#0A5C48] dark:text-[#5FD1B6]">
+                <Bell className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  {queuedPantryIds.length > 0
+                    ? `${queuedPantryIds.length} of ${pantryQueue.length} Running low note${pantryQueue.length === 1 ? '' : 's'} will be added & cleared`
+                    : `${pantryQueue.length} item${pantryQueue.length === 1 ? '' : 's'} waiting in Running low note`}
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setPantryReminderOpen(true)}
+                className="font-bold text-[#0A5C48] dark:text-[#5FD1B6] underline cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                {queuedPantryIds.length > 0 ? 'Edit' : 'Review'}
+              </button>
+            </div>
+          )}
+
           {errorMsg && (
             <div role="alert" className="rounded-xl bg-[#E05A16]/10 text-[#C24A0E] dark:text-[#FFB48C] p-3 text-xs">
               {errorMsg}
@@ -790,10 +1303,40 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
               className="flex-1 min-h-[48px] px-6 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
             >
               {creatingTrip ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
-              Create Trip
+              {queuedPantryIds.length + queuedMissedIds.length > 0
+                ? `Create Trip (+${queuedPantryIds.length + queuedMissedIds.length})`
+                : 'Create Trip'}
             </button>
           </div>
         </form>
+
+        <RunningLowReminderModal
+          open={pantryReminderOpen}
+          notes={pantryQueue}
+          onAddSelected={(ids) => {
+            setQueuedPantryIds(ids);
+            setPantryReminderOpen(false);
+            setPantryReminderHandled(true);
+            onNotify?.(`${ids.length} note item${ids.length === 1 ? '' : 's'} queued for this trip`);
+          }}
+          onSkip={() => {
+            setPantryReminderOpen(false);
+            setPantryReminderHandled(true);
+          }}
+        />
+
+        {coachTipStep === 2 && onCoachNext && onCoachSkip && (
+          <CoachTipBanner
+            tip={{
+              step: 2,
+              totalSteps: 4,
+              title: 'Start fresh or reuse a saved list',
+              body: 'Pick an existing grocery list template so you do not retype staples, or start fresh—and tap Add on any missed items from your last trip.',
+            }}
+            onNext={onCoachNext}
+            onSkip={onCoachSkip}
+          />
+        )}
 
         {/* Resume existing unfinished trips */}
         {openSessions.length > 0 && (
@@ -909,23 +1452,25 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
     e.preventDefault();
     setItemNameTouched(true);
     setErrorMsg(null);
-    const targetList =
-      selectedListId !== 'all' && lists.some((l) => l.id === selectedListId)
-        ? selectedListId
-        : lists[0]?.id;
-    if (!targetList) {
-      setErrorMsg('Create a shopping list first in the Lists step.');
-      setPlanSubStep('lists');
-      return;
-    }
     if (!itemName.trim()) {
       setErrorMsg('Enter an item name before adding.');
       return;
     }
+    let targetList =
+      selectedListId !== 'all' && lists.some((l) => l.id === selectedListId)
+        ? selectedListId
+        : activeListIds[0] || lists[0]?.id;
     const qtyNum = itemQty.trim() === '' ? 0 : Math.max(0, Number(itemQty) || 0);
     setAddingItem(true);
     setSaveState('saving');
     try {
+      if (!targetList) {
+        const createdList = await onCreateList('Monthly Grocery');
+        targetList = createdList.id;
+        if (activeSession) {
+          await onStartOrUpdateSession({ selectedListIds: [createdList.id] });
+        }
+      }
       await onAddItem({
         listId: targetList,
         name: itemName.trim(),
@@ -934,12 +1479,15 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
         brand: itemBrand.trim(),
         category: itemCategory || guessCategory(itemName),
         notes: itemNotes.trim(),
+        estimatedUnitPrice:
+          prefilledEstUnitPrice && prefilledEstUnitPrice > 0 ? prefilledEstUnitPrice : undefined,
       });
       setItemName('');
       setItemQty('');
       setItemUnit('');
       setItemBrand('');
       setItemNotes('');
+      setPrefilledEstUnitPrice(null);
       setItemNameTouched(false);
       pulseSaved();
     } catch (err) {
@@ -951,16 +1499,24 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
 
   const handleRunAiEstimate = async () => {
     setErrorMsg(null);
+    setEstimateError(null);
     setEstimateNotice(null);
     if (!isOnline) {
-      setErrorMsg('You are offline. Enter prices manually or apply past purchase prices.');
+      setEstimateError('You are offline. Enter prices manually or apply past purchase prices.');
       return;
     }
-    const candidates = tripItems.filter(
+    const eligible = tripItems.filter(
       (i) => !i.excludedFromEstimate && !i.priceUnavailable && i.priceSource !== 'user',
     );
+    if (eligible.length === 0) {
+      setEstimateNotice(
+        'All included items already have custom prices or are marked unavailable. Tap Edit Price to change any rate.',
+      );
+      return;
+    }
+    const candidates = eligible.filter((i) => Number(i.quantity) > 0 && Boolean(i.unit?.trim()));
     if (candidates.length === 0) {
-      setEstimateNotice('All included items already have prices or are marked unavailable.');
+      setEstimateError('Add quantity and unit to your items in Plan before running Estimate Prices.');
       return;
     }
     setEstimating(true);
@@ -969,9 +1525,9 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
         candidates.map((c) => ({
           id: c.id,
           name: c.name,
-          quantity: c.quantity,
-          unit: c.unit,
-          category: c.category,
+          quantity: Number(c.quantity),
+          unit: c.unit.trim(),
+          category: c.category || 'Grocery & Staples',
         })),
       );
       let updated = 0;
@@ -987,12 +1543,21 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
         });
         updated += 1;
       }
+      if (updated === 0) {
+        setEstimateError('Could not get prices for these items right now. Please try again or enter prices manually.');
+        return;
+      }
+      const skippedCount = eligible.length - candidates.length;
       setEstimateNotice(
-        `Applied indicative AI estimates for ${updated} item${updated === 1 ? '' : 's'}. Review prices before starting shopping.`,
+        `Applied indicative AI estimates for ${updated} item${updated === 1 ? '' : 's'}${
+          skippedCount > 0 ? ` (${skippedCount} skipped — missing qty/unit)` : ''
+        }. Review prices before starting shopping.`,
       );
       pulseSaved();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'AI price estimation failed.');
+      const msg = err instanceof Error ? err.message : 'AI price estimation failed.';
+      setEstimateError(msg);
+      setErrorMsg(msg);
     } finally {
       setEstimating(false);
     }
@@ -1171,16 +1736,16 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
           <button
             type="button"
             onClick={() => setShowCreateTrip(true)}
-            className="min-h-[38px] px-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-xs font-semibold text-[#111827] dark:text-[#F3F6FA] cursor-pointer whitespace-nowrap"
+            className="min-h-[42px] px-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-xs font-semibold text-[#111827] dark:text-[#F3F6FA] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
           >
+            <Plus className="w-3.5 h-3.5 text-[#0A5C48] dark:text-[#5FD1B6]" />
             Switch / New trip
           </button>
           {onRequestDeleteTrip && (
             <button
               type="button"
               onClick={() => onRequestDeleteTrip(activeSession)}
-              aria-label={`Delete trip ${activeSession.title}`}
-              className="min-h-[38px] px-3 rounded-xl bg-red-50 hover:bg-red-100 dark:bg-red-500/15 dark:hover:bg-red-500/25 border border-red-200 dark:border-red-400/30 text-xs font-semibold text-red-700 dark:text-red-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              className="min-h-[42px] px-3.5 rounded-xl bg-red-50 dark:bg-red-500/12 hover:bg-red-100 dark:hover:bg-red-500/20 text-xs font-semibold text-red-700 dark:text-red-300 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
             >
               <Trash2 className="w-3.5 h-3.5" />
               Delete
@@ -1190,38 +1755,88 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
       </div>
 
       {/* 4-Stage Guided Progress Indicator */}
-      <nav aria-label="Trip progress" className="super-card p-1.5 rounded-2xl grid grid-cols-4 gap-1">
-        {STAGES.map((st) => {
-          const active = stage === st.id;
-          const done = stageDone(st.id);
-          const check = canEnterStage({ targetStage: st.id, session: activeSession, tripItems, sessionBills });
-          const locked = st.id > stage && !check.allowed;
+      <nav aria-label="Trip progress" className="super-card p-2 rounded-2xl space-y-2">
+        <div className="h-1.5 rounded-full bg-[#F4F6F9] dark:bg-[#0D1218] overflow-hidden mx-1">
+          <div
+            className="h-full rounded-full bg-[#0A5C48] dark:bg-[#5FD1B6] transition-all duration-300 motion-reduce:transition-none"
+            style={{ width: `${Math.max(12, ((stage - 1) / 3) * 100)}%` }}
+          />
+        </div>
+        <div className="grid grid-cols-4 gap-1">
+          {STAGES.map((st) => {
+            const active = stage === st.id;
+            const done = stageDone(st.id);
+            const check = canEnterStage({ targetStage: st.id, session: activeSession, tripItems, sessionBills });
+            const locked = st.id > stage && !check.allowed;
 
-          return (
-            <button
-              key={st.id}
-              type="button"
-              onClick={() => void navigateToStage(st.id)}
-              aria-current={active ? 'step' : undefined}
-              className={`min-h-[44px] px-1.5 sm:px-3 rounded-xl text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
-                active
-                  ? 'bg-[#0A5C48] text-white'
-                  : done
-                  ? 'text-[#0A5C48] dark:text-[#5FD1B6] bg-[#0A5C48]/8 dark:bg-[#5FD1B6]/10'
-                  : locked
-                  ? 'text-[#9CA7B5] dark:text-[#5B6472] opacity-75'
-                  : 'text-[#5B6472] dark:text-[#9CA7B5]'
-              }`}
-            >
-              {done && !active && <Check className="w-3.5 h-3.5 shrink-0" />}
-              {locked && !active && <Lock className="w-3 h-3 shrink-0" />}
-              <span className="truncate">
-                {st.id}. {st.label}
-              </span>
-            </button>
-          );
-        })}
+            return (
+              <button
+                key={st.id}
+                type="button"
+                onClick={() => void navigateToStage(st.id)}
+                aria-current={active ? 'step' : undefined}
+                className={`min-h-[44px] px-1.5 sm:px-3 rounded-xl text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+                  active
+                    ? 'bg-[#0A5C48] text-white'
+                    : done
+                    ? 'text-[#0A5C48] dark:text-[#5FD1B6] bg-[#0A5C48]/8 dark:bg-[#5FD1B6]/10'
+                    : locked
+                    ? 'text-[#9CA7B5] dark:text-[#5B6472] opacity-75'
+                    : 'text-[#5B6472] dark:text-[#9CA7B5]'
+                }`}
+              >
+                {done && !active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                {locked && !active && <Lock className="w-3 h-3 shrink-0" />}
+                <span className="sm:hidden">
+                  {st.id}. {st.shortLabel}
+                </span>
+                <span className="hidden sm:inline truncate">
+                  {st.id}. {st.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
       </nav>
+
+      {/* Contextual coach tips inside active trip */}
+      {coachTipStep === 2 && onCoachNext && onCoachSkip && (
+        <CoachTipBanner
+          tip={{
+            step: 2,
+            totalSteps: 4,
+            title: 'Plan fast with voice or paste',
+            body: 'Add items one by one, paste a WhatsApp grocery list, or speak naturally in English or Hindi—quantities auto-fill for you.',
+          }}
+          onNext={onCoachNext}
+          onSkip={onCoachSkip}
+        />
+      )}
+      {coachTipStep === 3 && onCoachNext && onCoachSkip && (
+        <CoachTipBanner
+          tip={{
+            step: 3,
+            totalSteps: 4,
+            title: 'Follow the 4-step bar',
+            body: 'Move smoothly from Plan → Estimate → Shop → Finish. The green bar shows your progress and each Next button guides your next action.',
+          }}
+          onNext={onCoachNext}
+          onSkip={onCoachSkip}
+        />
+      )}
+      {coachTipStep === 4 && onCoachNext && onCoachSkip && (
+        <CoachTipBanner
+          tip={{
+            step: 4,
+            totalSteps: 4,
+            title: 'Scan bills & finish cleanly',
+            body: 'On Step 4, scan or upload receipts, check the quick summary, tap any warning to jump straight to fix it, and tap Finish Trip.',
+            actionLabel: 'Got it',
+          }}
+          onNext={onCoachNext}
+          onSkip={onCoachSkip}
+        />
+      )}
 
       {errorMsg && (
         <div role="alert" className="rounded-2xl bg-[#E05A16]/12 text-[#9B3E0E] dark:text-[#FFB48C] p-3.5 text-sm flex items-start gap-2.5">
@@ -1237,28 +1852,41 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
       {stage === 1 && (
         <div className="space-y-5">
           {/* Sub-step selector inside Plan */}
-          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
-            {[
-              { id: 'lists' as const, label: `Lists (${lists.length})` },
-              { id: 'items' as const, label: `Add Items (${tripItems.length})` },
-              {
-                id: 'review' as const,
-                label: `Review${listCheck.incompleteItems.length > 0 ? ` (${listCheck.incompleteItems.length} incomplete)` : ''}`,
-              },
-            ].map((sub) => (
-              <button
-                key={sub.id}
-                type="button"
-                onClick={() => setPlanSubStep(sub.id)}
-                className={`min-h-[40px] px-4 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer ${
-                  planSubStep === sub.id
-                    ? 'bg-[#111827] dark:bg-[#F3F6FA] text-white dark:text-[#111827]'
-                    : 'super-card text-[#5B6472] dark:text-[#9CA7B5]'
-                }`}
-              >
-                {sub.label}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+              {[
+                { id: 'items' as const, label: `Smart list (${tripItems.length})` },
+                {
+                  id: 'review' as const,
+                  label: `Review${listCheck.incompleteItems.length > 0 ? ` (${listCheck.incompleteItems.length})` : ''}`,
+                },
+                { id: 'lists' as const, label: `Custom lists (${lists.length})` },
+              ].map((sub) => (
+                <button
+                  key={sub.id}
+                  type="button"
+                  onClick={() => setPlanSubStep(sub.id)}
+                  className={`min-h-[40px] px-3.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    planSubStep === sub.id
+                      ? 'bg-[#111827] dark:bg-[#F3F6FA] text-white dark:text-[#111827]'
+                      : 'super-card text-[#5B6472] dark:text-[#9CA7B5]'
+                  }`}
+                >
+                  {sub.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setShareSheetMode('list');
+                setShareSheetOpen(true);
+              }}
+              className="min-h-[40px] px-3.5 rounded-xl super-card hover:bg-[#F4F6F9] dark:hover:bg-[#1B2430] text-[#111827] dark:text-[#F3F6FA] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+            >
+              <Share2 className="w-3.5 h-3.5 text-[#0A5C48] dark:text-[#5FD1B6] shrink-0" />
+              Share
+            </button>
           </div>
 
           {/* Step 2: Create Shopping Lists */}
@@ -1441,7 +2069,7 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                   onClick={() => setPlanSubStep('items')}
                   className="min-h-[48px] px-6 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-sm font-bold inline-flex items-center gap-2 disabled:opacity-50 cursor-pointer"
                 >
-                  Continue to Add Items
+                  Next: Add Items
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </div>
@@ -1451,6 +2079,69 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
           {/* Step 3: Add Items (4 Clear Input Methods) */}
           {planSubStep === 'items' && (
             <div className="space-y-4">
+              {/* Offer unbought items from the last completed trip that aren't already in this trip */}
+              {(() => {
+                const tripKeys = new Set(tripItems.map((i) => makeItemKey(i.name)));
+                const unaddedMissed = lastTripMissed.filter(
+                  (m) => !tripKeys.has(makeItemKey(m.itemName)),
+                );
+                const targetListId =
+                  (selectedListId !== 'all' && lists.some((l) => l.id === selectedListId)
+                    ? selectedListId
+                    : activeListIds[0]) || lists[0]?.id;
+                if (unaddedMissed.length === 0 || !targetListId) return null;
+                return (
+                  <div className="rounded-2xl bg-amber-50/75 dark:bg-amber-950/25 border border-amber-200/80 dark:border-amber-800/50 p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-bold text-amber-950 dark:text-amber-100 flex items-center gap-1.5">
+                        <RotateCcw className="w-3.5 h-3.5 text-[#E05A16] shrink-0" />
+                        Missed from {lastTripTitle} ({unaddedMissed.length})
+                      </p>
+                      <button
+                        type="button"
+                        disabled={addingMissedKey !== null}
+                        onClick={async () => {
+                          setAddingMissedKey('__all__');
+                          try {
+                            for (const m of unaddedMissed) {
+                              await addMissedItemToList(m, targetListId);
+                            }
+                            pulseSaved();
+                          } finally {
+                            setAddingMissedKey(null);
+                          }
+                        }}
+                        className="min-h-[34px] px-3 rounded-lg bg-[#0A5C48] text-white text-[11px] font-bold shrink-0 cursor-pointer disabled:opacity-50"
+                      >
+                        {addingMissedKey === '__all__' ? 'Adding…' : 'Add all'}
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {unaddedMissed.slice(0, 8).map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          disabled={addingMissedKey !== null}
+                          onClick={async () => {
+                            setAddingMissedKey(m.id);
+                            try {
+                              await addMissedItemToList(m, targetListId);
+                              pulseSaved();
+                            } finally {
+                              setAddingMissedKey(null);
+                            }
+                          }}
+                          className="min-h-[34px] px-3 rounded-lg bg-white dark:bg-[#151C25] border border-amber-300/70 dark:border-amber-700/60 text-xs font-semibold text-amber-950 dark:text-amber-100 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <Plus className="w-3.5 h-3.5 text-[#0A5C48] dark:text-[#5FD1B6]" />
+                          {m.itemName}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* List filter tabs */}
               <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
                 <button
@@ -1480,12 +2171,12 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                 ))}
               </div>
 
-              {/* 4 input methods card */}
+              {/* Smart Add items card */}
               <div className="super-card rounded-3xl p-5 space-y-4">
                 <div>
                   <h2 className="text-base font-extrabold">Add items</h2>
                   <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] mt-0.5">
-                    Add manually, paste multiple items, speak, or scan a handwritten list. Items missing quantity or unit save as Needs Details.
+                    Type to auto-fill past qty, unit &amp; price — or add via bulk paste, voice, or photo.
                   </p>
                 </div>
 
@@ -1494,7 +2185,7 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                     type="button"
                     disabled={lists.length === 0}
                     onClick={() => onOpenAiEntry('bulk', selectedListId !== 'all' ? selectedListId : lists[0]?.id || '')}
-                    className="min-h-[46px] px-2 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-xs font-semibold flex flex-col sm:flex-row items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    className="min-h-[46px] px-2 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-xs font-semibold flex flex-col sm:flex-row items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
                   >
                     <Sparkles className="w-4 h-4 text-[#0A5C48] dark:text-[#5FD1B6]" />
                     <span>Multiple</span>
@@ -1503,7 +2194,7 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                     type="button"
                     disabled={lists.length === 0}
                     onClick={() => onOpenAiEntry('voice', selectedListId !== 'all' ? selectedListId : lists[0]?.id || '')}
-                    className="min-h-[46px] px-2 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-xs font-semibold flex flex-col sm:flex-row items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    className="min-h-[46px] px-2 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-xs font-semibold flex flex-col sm:flex-row items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
                   >
                     <Mic className="w-4 h-4 text-[#E05A16]" />
                     <span>Voice</span>
@@ -1512,14 +2203,70 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                     type="button"
                     disabled={lists.length === 0}
                     onClick={() => onOpenAiEntry('scan', selectedListId !== 'all' ? selectedListId : lists[0]?.id || '')}
-                    className="min-h-[46px] px-2 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-xs font-semibold flex flex-col sm:flex-row items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    className="min-h-[46px] px-2 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-xs font-semibold flex flex-col sm:flex-row items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
                   >
                     <Camera className="w-4 h-4 text-[#0A5C48] dark:text-[#5FD1B6]" />
                     <span>Scan list</span>
                   </button>
                 </div>
 
-                {/* Manual add form */}
+                {/* Buy-again frequent chips from past trips */}
+                {frequentBuyAgain.length > 0 && (
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] font-semibold text-[#5B6472] dark:text-[#9CA7B5]">
+                      Buy again from history
+                    </p>
+                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                      {frequentBuyAgain.map((entry) => {
+                        const targetListId =
+                          (selectedListId !== 'all' && lists.some((l) => l.id === selectedListId)
+                            ? selectedListId
+                            : activeListIds[0]) || lists[0]?.id;
+                        return (
+                          <button
+                            key={entry.key}
+                            type="button"
+                            disabled={addingBuyAgainKey !== null}
+                            onClick={async () => {
+                              setAddingBuyAgainKey(entry.key);
+                              try {
+                                let dest = targetListId;
+                                if (!dest) {
+                                  const createdList = await onCreateList('Monthly Grocery');
+                                  dest = createdList.id;
+                                  if (activeSession) {
+                                    await onStartOrUpdateSession({ selectedListIds: [createdList.id] });
+                                  }
+                                }
+                                await onAddItem({
+                                  listId: dest,
+                                  name: entry.name,
+                                  quantity: entry.quantity,
+                                  unit: entry.unit,
+                                  category: entry.category,
+                                  estimatedUnitPrice:
+                                    entry.unitPrice > 0 ? entry.unitPrice : undefined,
+                                });
+                                pulseSaved();
+                              } finally {
+                                setAddingBuyAgainKey(null);
+                              }
+                            }}
+                            className="min-h-[36px] px-3 rounded-lg bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#0A5C48]/10 text-xs font-semibold text-[#111827] dark:text-[#E5EBF3] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                          >
+                            <Plus className="w-3.5 h-3.5 text-[#0A5C48] dark:text-[#5FD1B6]" />
+                            <span>{entry.name}</span>
+                            <span className="text-[11px] font-normal text-[#5B6472] dark:text-[#9CA7B5] tabular-nums">
+                              {entry.quantity} {entry.unit}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Manual add form with history auto-fill */}
                 <form onSubmit={handleAddManualItem} noValidate className="space-y-3 pt-2 border-t border-[#111827]/7 dark:border-white/8">
                   <div className="grid grid-cols-12 gap-2.5">
                     <div className="col-span-12 sm:col-span-5">
@@ -1532,6 +2279,7 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                         value={itemName}
                         onChange={(e) => {
                           setItemName(e.target.value);
+                          setPrefilledEstUnitPrice(null);
                           if (e.target.value.length >= 3) setItemCategory(guessCategory(e.target.value));
                         }}
                         placeholder="e.g. Basmati Rice"
@@ -1575,6 +2323,32 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                       </select>
                     </div>
                   </div>
+
+                  {/* Smart auto-fill banner from past purchases */}
+                  {smartMatch && (
+                    <div className="rounded-xl bg-[#0A5C48]/7 dark:bg-[#5FD1B6]/10 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="text-[#0A5C48] dark:text-[#5FD1B6] tabular-nums">
+                        Last bought: <strong>{smartMatch.name}</strong> · {smartMatch.quantity} {smartMatch.unit}
+                        {smartMatch.lastTotal > 0 ? ` · ${formatINR(smartMatch.lastTotal)}` : ''}
+                        {smartMatch.shopName ? ` (${smartMatch.shopName})` : ''}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setItemName(smartMatch.name);
+                          setItemQty(String(smartMatch.quantity));
+                          setItemUnit(smartMatch.unit);
+                          setItemCategory(smartMatch.category);
+                          setPrefilledEstUnitPrice(
+                            smartMatch.unitPrice > 0 ? smartMatch.unitPrice : null,
+                          );
+                        }}
+                        className="min-h-[30px] px-3 rounded-lg bg-[#0A5C48] text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        Use details
+                      </button>
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                     <div>
@@ -1639,104 +2413,181 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                 </form>
               </div>
 
-              {/* Saved items */}
-              {visibleItemsInStage1.length > 0 && (
-                <div className="super-card rounded-3xl divide-y divide-[#111827]/6 dark:divide-white/8 overflow-hidden">
-                  {visibleItemsInStage1.map((item) => {
-                    const missing = getItemMissingFields(item);
-                    const needsDetails = missing.length > 0;
-                    const editing = editingItemId === item.id;
-                    return (
-                      <div key={item.id} className="p-4">
-                        {editing ? (
-                          <div className="space-y-2">
-                            <div className="grid grid-cols-12 gap-2">
-                              <input
-                                type="text"
-                                defaultValue={item.name}
-                                onBlur={(e) => {
-                                  if (e.target.value.trim() && e.target.value !== item.name) {
-                                    void onUpdateItemDetails(item.id, { name: e.target.value.trim() });
-                                  }
-                                }}
-                                className="col-span-12 sm:col-span-5 min-h-[40px] px-3 rounded-lg bg-[#F4F6F9] dark:bg-[#0D1218] text-sm font-semibold"
-                              />
-                              <input
-                                type="number"
-                                min="0"
-                                step="any"
-                                defaultValue={item.quantity > 0 ? item.quantity : ''}
-                                placeholder="Qty"
-                                onBlur={(e) =>
-                                  void onUpdateItemDetails(item.id, { quantity: Number(e.target.value) || 0 })
-                                }
-                                className="col-span-5 sm:col-span-3 min-h-[40px] px-2.5 rounded-lg bg-[#F4F6F9] dark:bg-[#0D1218] text-sm tabular-nums"
-                              />
-                              <select
-                                value={item.unit}
-                                onChange={(e) => void onUpdateItemDetails(item.id, { unit: e.target.value })}
-                                className="col-span-7 sm:col-span-4 min-h-[40px] px-2 rounded-lg bg-[#F4F6F9] dark:bg-[#0D1218] text-sm"
-                              >
-                                <option value="">Select unit</option>
-                                {STANDARD_UNITS.map((u) => (
-                                  <option key={u} value={u}>
-                                    {u}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                            <div className="flex justify-end">
-                              <button
-                                type="button"
-                                onClick={() => setEditingItemId(null)}
-                                className="min-h-[36px] px-4 rounded-lg bg-[#0A5C48] text-white text-xs font-semibold cursor-pointer"
-                              >
-                                Done
-                              </button>
-                            </div>
-                          </div>
-                        ) : (
-                          <div className="flex items-start justify-between gap-3">
-                            <div className="min-w-0">
-                              <p className="text-sm font-bold text-[#111827] dark:text-[#F3F6FA]">
-                                {item.name}
-                                {item.brand ? ` · ${item.brand}` : ''}
-                              </p>
-                              <p
-                                className={`text-xs mt-0.5 tabular-nums ${
-                                  needsDetails
-                                    ? 'text-[#C24A0E] dark:text-[#FFB48C] font-semibold'
-                                    : 'text-[#5B6472] dark:text-[#9CA7B5]'
-                                }`}
-                              >
-                                {needsDetails
-                                  ? `Needs Details: missing ${missing.join(' & ')}`
-                                  : `${item.quantity} ${item.unit} · ${item.category}${selectedListId === 'all' ? ` · ${listMap.get(item.listId)?.name || 'List'}` : ''}`}
-                              </p>
-                            </div>
-                            <div className="flex items-center gap-1 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => setEditingItemId(item.id)}
-                                aria-label={`Edit ${item.name}`}
-                                className="min-h-[38px] min-w-[38px] rounded-lg flex items-center justify-center text-[#5B6472] cursor-pointer"
-                              >
-                                <Pencil className="w-4 h-4" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => void onDeleteItem(item.id)}
-                                aria-label={`Delete ${item.name}`}
-                                className="min-h-[38px] min-w-[38px] rounded-lg flex items-center justify-center text-[#5B6472] hover:text-[#E05A16] cursor-pointer"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            </div>
-                          </div>
-                        )}
+              {/* Category-grouped Smart Trip List */}
+              {tripItems.length > 0 && (
+                <div className="flex items-center gap-1.5 px-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setStage1Filter('all')}
+                    className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold cursor-pointer ${
+                      stage1Filter === 'all'
+                        ? 'bg-[#0A5C48] text-white'
+                        : 'bg-[#F4F6F9] dark:bg-[#0D1218] text-[#5B6472] dark:text-[#9CA7B5]'
+                    }`}
+                  >
+                    All ({tripItems.length})
+                  </button>
+                  {listCheck.incompleteItems.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setStage1Filter('incomplete')}
+                      className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold cursor-pointer ${
+                        stage1Filter === 'incomplete'
+                          ? 'bg-[#E05A16] text-white'
+                          : 'bg-[#E05A16]/12 text-[#B94B12] dark:text-[#FFB48C]'
+                      }`}
+                    >
+                      Needs details ({listCheck.incompleteItems.length})
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {groupedStage1Items.length > 0 && (
+                <div className="space-y-4">
+                  {groupedStage1Items.map(([category, categoryItems]) => (
+                    <section key={category} className="space-y-1.5">
+                      <div className="flex items-center justify-between px-1">
+                        <h3 className="text-xs font-bold text-[#5B6472] dark:text-[#9CA7B5]">
+                          {category} · {categoryItems.length}
+                        </h3>
                       </div>
-                    );
-                  })}
+                      <div className="super-card rounded-3xl divide-y divide-[#111827]/6 dark:divide-white/8 overflow-hidden">
+                        {categoryItems.map((item) => {
+                          const missing = getItemMissingFields(item);
+                          const needsDetails = missing.length > 0;
+                          const editing = editingItemId === item.id;
+                          const step =
+                            item.unit === 'g' || item.unit === 'ml'
+                              ? 50
+                              : item.unit === 'kg' || item.unit === 'litre'
+                              ? 0.5
+                              : 1;
+                          return (
+                            <div key={item.id} className="p-4">
+                              {editing ? (
+                                <div className="space-y-2">
+                                  <div className="grid grid-cols-12 gap-2">
+                                    <input
+                                      type="text"
+                                      defaultValue={item.name}
+                                      onBlur={(e) => {
+                                        if (e.target.value.trim() && e.target.value !== item.name) {
+                                          void onUpdateItemDetails(item.id, { name: e.target.value.trim() });
+                                        }
+                                      }}
+                                      className="col-span-12 sm:col-span-5 min-h-[40px] px-3 rounded-lg bg-[#F4F6F9] dark:bg-[#0D1218] text-sm font-semibold"
+                                    />
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      step="any"
+                                      defaultValue={item.quantity > 0 ? item.quantity : ''}
+                                      placeholder="Qty"
+                                      onBlur={(e) =>
+                                        void onUpdateItemDetails(item.id, { quantity: Number(e.target.value) || 0 })
+                                      }
+                                      className="col-span-5 sm:col-span-3 min-h-[40px] px-2.5 rounded-lg bg-[#F4F6F9] dark:bg-[#0D1218] text-sm tabular-nums"
+                                    />
+                                    <select
+                                      value={item.unit}
+                                      onChange={(e) => void onUpdateItemDetails(item.id, { unit: e.target.value })}
+                                      className="col-span-7 sm:col-span-4 min-h-[40px] px-2 rounded-lg bg-[#F4F6F9] dark:bg-[#0D1218] text-sm"
+                                    >
+                                      <option value="">Select unit</option>
+                                      {STANDARD_UNITS.map((u) => (
+                                        <option key={u} value={u}>
+                                          {u}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                  <div className="flex justify-end">
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingItemId(null)}
+                                      className="min-h-[36px] px-4 rounded-lg bg-[#0A5C48] text-white text-xs font-semibold cursor-pointer"
+                                    >
+                                      Done
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="flex items-center justify-between gap-2.5">
+                                  <div className="min-w-0 flex-1">
+                                    <p className="text-sm font-bold text-[#111827] dark:text-[#F3F6FA] truncate">
+                                      {item.name}
+                                      {item.brand ? ` · ${item.brand}` : ''}
+                                    </p>
+                                    <p
+                                      className={`text-xs mt-0.5 tabular-nums truncate ${
+                                        needsDetails
+                                          ? 'text-[#C24A0E] dark:text-[#FFB48C] font-semibold'
+                                          : 'text-[#5B6472] dark:text-[#9CA7B5]'
+                                      }`}
+                                    >
+                                      {needsDetails
+                                        ? `Needs Details: missing ${missing.join(' & ')}`
+                                        : `${item.quantity} ${item.unit}${item.estimatedTotal > 0 ? ` · est. ${formatINR(item.estimatedTotal)}` : ''}${lists.length > 1 && selectedListId === 'all' ? ` · ${listMap.get(item.listId)?.name || 'List'}` : ''}`}
+                                    </p>
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    {!needsDetails && (
+                                      <div className="hidden sm:inline-flex items-center rounded-lg bg-[#F4F6F9] dark:bg-[#0D1218] overflow-hidden mr-1">
+                                        <button
+                                          type="button"
+                                          aria-label={`Decrease ${item.name}`}
+                                          onClick={() => {
+                                            const next = Number(Math.max(step, item.quantity - step).toFixed(2));
+                                            if (next !== item.quantity) {
+                                              void onUpdateItemDetails(item.id, { quantity: next });
+                                            }
+                                          }}
+                                          className="min-h-[34px] min-w-[30px] flex items-center justify-center text-[#5B6472] hover:text-[#111827] dark:hover:text-white cursor-pointer"
+                                        >
+                                          <Minus className="w-3.5 h-3.5" />
+                                        </button>
+                                        <span className="px-1.5 text-xs font-bold tabular-nums min-w-[26px] text-center">
+                                          {item.quantity}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          aria-label={`Increase ${item.name}`}
+                                          onClick={() => {
+                                            const next = Number((item.quantity + step).toFixed(2));
+                                            void onUpdateItemDetails(item.id, { quantity: next });
+                                          }}
+                                          className="min-h-[34px] min-w-[30px] flex items-center justify-center text-[#5B6472] hover:text-[#111827] dark:hover:text-white cursor-pointer"
+                                        >
+                                          <Plus className="w-3.5 h-3.5" />
+                                        </button>
+                                      </div>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingItemId(item.id)}
+                                      aria-label={`Edit ${item.name}`}
+                                      className="min-h-[38px] min-w-[38px] rounded-lg flex items-center justify-center text-[#5B6472] cursor-pointer"
+                                    >
+                                      <Pencil className="w-4 h-4" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => void onDeleteItem(item.id)}
+                                      aria-label={`Delete ${item.name}`}
+                                      className="min-h-[38px] min-w-[38px] rounded-lg flex items-center justify-center text-[#5B6472] hover:text-[#E05A16] cursor-pointer"
+                                    >
+                                      <Trash2 className="w-4 h-4" />
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  ))}
                 </div>
               )}
 
@@ -1894,7 +2745,7 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                   onClick={() => void navigateToStage(2)}
                   className="min-h-[48px] px-6 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-sm font-bold inline-flex items-center gap-2 disabled:opacity-45 cursor-pointer"
                 >
-                  Continue to Estimate
+                  Next: Estimate Prices
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </div>
@@ -1928,34 +2779,56 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                   {estimateCheck.pricedCount} priced · {estimateCheck.unpricedCount} without price · {estimateCheck.unavailableCount} marked unavailable · {estimateCheck.excludedCount} excluded
                 </p>
               </div>
-
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => void handleApplyHistoryPrices()}
-                  className="min-h-[42px] px-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-xs font-semibold cursor-pointer"
-                >
-                  Use past prices
-                </button>
-                <button
-                  type="button"
-                  disabled={estimating || !isOnline}
-                  onClick={() => void handleRunAiEstimate()}
-                  className="min-h-[42px] px-4 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
-                >
-                  {estimating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-                  Estimate Prices
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowCompare((v) => !v)}
-                  className="min-h-[42px] px-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Scale className="w-3.5 h-3.5 text-[#0A5C48]" />
-                  {showCompare ? 'Hide Local Prices' : 'Compare Local Prices'}
-                </button>
-              </div>
             </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => void handleApplyHistoryPrices()}
+                className="min-h-[42px] px-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-xs font-semibold cursor-pointer transition-colors"
+              >
+                Use past prices
+              </button>
+              <button
+                type="button"
+                disabled={estimating || !isOnline}
+                onClick={() => void handleRunAiEstimate()}
+                className="min-h-[42px] px-4 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              >
+                {estimating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+                {estimating ? 'Estimating…' : 'Estimate Prices'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowCompare((v) => !v)}
+                className="min-h-[42px] px-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <Scale className="w-3.5 h-3.5 text-[#0A5C48] dark:text-[#5FD1B6]" />
+                {showCompare ? 'Hide local prices' : 'Compare Local Prices'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShareSheetMode('estimate');
+                  setShareSheetOpen(true);
+                }}
+                className="min-h-[42px] px-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-xs font-bold text-[#0A5C48] dark:text-[#5FD1B6] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+              >
+                <Share2 className="w-3.5 h-3.5 shrink-0" />
+                <span>Share &amp; Download</span>
+                <Download className="w-3.5 h-3.5 shrink-0" />
+              </button>
+            </div>
+
+            {estimateError && (
+              <div
+                role="alert"
+                className="text-xs text-red-800 dark:text-red-200 bg-red-50 dark:bg-red-500/15 border border-red-200 dark:border-red-400/30 rounded-xl p-3 flex items-start gap-2"
+              >
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{estimateError}</span>
+              </div>
+            )}
 
             {estimateNotice && (
               <p className="text-xs text-[#0A5C48] dark:text-[#5FD1B6] bg-[#0A5C48]/8 rounded-xl p-3">
@@ -2021,7 +2894,14 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => setEditingEstItemId(editing ? null : item.id)}
+                      onClick={() => {
+                        if (editing) {
+                          setEditingEstItemId(null);
+                        } else {
+                          setEditingEstItemId(item.id);
+                          setEditEstValue(item.estimatedUnitPrice > 0 ? String(item.estimatedUnitPrice) : '');
+                        }
+                      }}
                       className="min-h-[34px] px-3 rounded-lg bg-[#F4F6F9] dark:bg-[#0D1218] text-xs font-semibold cursor-pointer"
                     >
                       {editing ? 'Close' : 'Edit Price'}
@@ -2055,30 +2935,42 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                   </div>
 
                   {editing && (
-                    <div className="flex items-center gap-2 pt-1">
-                      <span className="text-xs text-[#5B6472]">₹</span>
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const rate = Math.max(0, Number(editEstValue) || 0);
+                        void onUpdateItemEstimate(item.id, {
+                          estimatedUnitPrice: rate,
+                          estimatedTotal: Number((rate * item.quantity).toFixed(2)),
+                          priceSource: rate > 0 ? 'user' : 'none',
+                          priceConfidence: rate > 0 ? 'high' : 'none',
+                          priceUnavailable: false,
+                        });
+                        setEditingEstItemId(null);
+                        pulseSaved();
+                      }}
+                      className="flex flex-wrap items-center gap-2 pt-1"
+                    >
+                      <span className="text-xs text-[#5B6472] dark:text-[#9CA7B5]">₹</span>
                       <input
                         type="number"
                         inputMode="decimal"
                         min="0"
                         step="any"
-                        defaultValue={item.estimatedUnitPrice || ''}
+                        autoFocus
+                        value={editEstValue}
+                        onChange={(e) => setEditEstValue(e.target.value)}
                         placeholder={`Rate per ${item.unit}`}
-                        onBlur={(e) => {
-                          const rate = Math.max(0, Number(e.target.value) || 0);
-                          void onUpdateItemEstimate(item.id, {
-                            estimatedUnitPrice: rate,
-                            estimatedTotal: Number((rate * item.quantity).toFixed(2)),
-                            priceSource: rate > 0 ? 'user' : 'none',
-                            priceConfidence: rate > 0 ? 'high' : 'none',
-                            priceUnavailable: false,
-                          });
-                          pulseSaved();
-                        }}
-                        className="w-32 min-h-[40px] px-3 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-sm tabular-nums"
+                        className="w-32 min-h-[42px] px-3 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-sm font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0A5C48]/35"
                       />
-                      <span className="text-xs text-[#5B6472]">/ {item.unit}</span>
-                    </div>
+                      <span className="text-xs text-[#5B6472] dark:text-[#9CA7B5]">/ {item.unit}</span>
+                      <button
+                        type="submit"
+                        className="min-h-[42px] px-4 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-bold cursor-pointer"
+                      >
+                        Save
+                      </button>
+                    </form>
                   )}
                 </div>
               );
@@ -2114,7 +3006,7 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                 onClick={() => void handleConfirmEstimateAndShop(false)}
                 className="min-h-[48px] px-6 rounded-xl bg-[#E05A16] hover:bg-[#BA450D] text-white text-sm font-bold inline-flex items-center justify-center gap-2 disabled:opacity-45 cursor-pointer"
               >
-                Start Shopping
+                Next: Start Shopping
                 <ArrowRight className="w-4 h-4" />
               </button>
             </div>
@@ -2566,7 +3458,7 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
               onClick={() => void navigateToStage(4)}
               className="min-h-[48px] px-6 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-sm font-bold inline-flex items-center gap-2 disabled:opacity-45 cursor-pointer"
             >
-              Continue to Bills &amp; Review
+              Next: Review &amp; Finish
               <ArrowRight className="w-4 h-4" />
             </button>
           </div>
@@ -2576,8 +3468,44 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
       {/* ==================== STAGE 4: BILLS & FINAL REVIEW ==================== */}
       {stage === 4 && (
         <div className="max-w-3xl mx-auto space-y-5">
+          {/* Quick 4-metric trip summary strip */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div className="super-card rounded-2xl p-3.5">
+              <p className="text-[11px] font-medium text-[#5B6472] dark:text-[#9CA7B5]">Estimated</p>
+              <p className="text-lg font-extrabold tabular-nums mt-0.5 text-[#111827] dark:text-[#F3F6FA]">
+                {formatINR(totalEstimated)}
+              </p>
+            </div>
+            <div className="super-card rounded-2xl p-3.5">
+              <p className="text-[11px] font-medium text-[#5B6472] dark:text-[#9CA7B5]">Actual spend</p>
+              <p className="text-lg font-extrabold tabular-nums mt-0.5 text-[#0A5C48] dark:text-[#5FD1B6]">
+                {formatINR(finalTotalToUse)}
+              </p>
+            </div>
+            <div className="super-card rounded-2xl p-3.5">
+              <p className="text-[11px] font-medium text-[#5B6472] dark:text-[#9CA7B5]">Bought / Missed</p>
+              <p className="text-lg font-extrabold tabular-nums mt-0.5 text-[#111827] dark:text-[#F3F6FA]">
+                {shopCheck.purchasedCount} / {Math.max(0, tripItems.length - shopCheck.purchasedCount)}
+              </p>
+            </div>
+            <div className="super-card rounded-2xl p-3.5">
+              <p className="text-[11px] font-medium text-[#5B6472] dark:text-[#9CA7B5]">
+                {totalEstimated - finalTotalToUse >= 0 ? 'Net saved' : 'Over estimate'}
+              </p>
+              <p
+                className={`text-lg font-extrabold tabular-nums mt-0.5 ${
+                  totalEstimated - finalTotalToUse >= 0
+                    ? 'text-[#0A5C48] dark:text-[#5FD1B6]'
+                    : 'text-[#C24A0E] dark:text-[#FFB48C]'
+                }`}
+              >
+                {formatINR(Math.abs(totalEstimated - finalTotalToUse))}
+              </p>
+            </div>
+          </div>
+
           {/* Attached Bills Section (multi-receipt, multi-shop, strict math gate) */}
-          <section className="super-card rounded-3xl p-5 space-y-4">
+          <section id="stage-4-bills" className="super-card rounded-3xl p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-base font-extrabold">Trip bills ({sessionBills.length})</h2>
@@ -2585,14 +3513,28 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                   Upload multiple photos or PDFs from different shops. Small shop rounding (±₹1) is accepted automatically.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={onOpenScanner}
-                className="min-h-[42px] px-4 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <ScanLine className="w-4 h-4" />
-                Add / Scan bills
-              </button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShareSheetMode('completed_trip');
+                    setShareSheetOpen(true);
+                  }}
+                  className="min-h-[42px] px-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-xs font-bold text-[#0A5C48] dark:text-[#5FD1B6] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+                >
+                  <Share2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Share &amp; Download</span>
+                  <Download className="w-3.5 h-3.5 shrink-0" />
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenScanner}
+                  className="min-h-[42px] px-4 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <ScanLine className="w-4 h-4" />
+                  Add / Scan bills
+                </button>
+              </div>
             </div>
 
             {/* Multi-shop consolidation strip */}
@@ -2885,7 +3827,7 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
             </div>
 
             {/* Required confirmations */}
-            <div className="space-y-2.5">
+            <div id="stage-4-confirmations" className="space-y-2.5">
               {needsNoBillManualConfirm && (
                 <label className="flex items-start gap-2.5 rounded-2xl bg-[#F4F6F9] dark:bg-[#0D1218] p-3.5 text-xs cursor-pointer">
                   <input
@@ -2998,13 +3940,24 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                       />
                     </div>
                     <p className={`font-bold ${blockerTone.text}`}>
-                      Complete these items to enable Finish Trip:
+                      Tap a shortcut below to resolve and enable Finish Trip:
                     </p>
-                    {finishBlockers.map((msg, i) => (
-                      <p key={i} className={blockerTone.text}>
-                        • {msg}
-                      </p>
-                    ))}
+                    <ul className="space-y-1.5">
+                      {finishBlockers.map((b, i) => (
+                        <li key={i} className="flex flex-wrap items-center justify-between gap-2">
+                          <span className={blockerTone.text}>• {b.message}</span>
+                          {b.actionLabel && b.onAction && (
+                            <button
+                              type="button"
+                              onClick={b.onAction}
+                              className="min-h-[30px] px-2.5 rounded-lg bg-white/80 dark:bg-black/25 text-[11px] font-bold underline cursor-pointer shrink-0"
+                            >
+                              {b.actionLabel}
+                            </button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
                   </div>
                 );
               })()}
@@ -3012,6 +3965,52 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
           </section>
         </div>
       )}
+
+      <ShareListSheet
+        open={shareSheetOpen}
+        onClose={() => setShareSheetOpen(false)}
+        title={activeSession?.title || 'ShopMint Grocery List'}
+        mode={shareSheetMode}
+        items={fromShoppingItems(tripItems, lists)}
+        estimateReport={{
+          title: activeSession?.title || 'Grocery Trip',
+          tripDate: activeSession?.tripDate || todayISO(),
+          totalEstimated,
+          pricedCount: estimateCheck.pricedCount,
+          unpricedCount: estimateCheck.unpricedCount,
+          unavailableCount: estimateCheck.unavailableCount,
+          excludedCount: estimateCheck.excludedCount,
+          items: fromShoppingItems(tripItems, lists),
+        }}
+        completedReport={{
+          title: activeSession?.title || 'Grocery Trip',
+          tripDate: activeSession?.tripDate || todayISO(),
+          shopNames: Array.from(
+            new Set([
+              ...tripItems.map((i) => i.shopName.trim()).filter(Boolean),
+              ...sessionBills.map((b) => b.shopName.trim()).filter(Boolean),
+            ]),
+          ),
+          estimatedTotal: totalEstimated,
+          finalActualTotal: finalTotalToUse,
+          savingsOrOverspend: totalEstimated - finalTotalToUse,
+          purchasedCount: shopCheck.purchasedCount,
+          missedCount: Math.max(0, tripItems.length - shopCheck.purchasedCount),
+          billCount: sessionBills.length,
+          adjustmentNote,
+          liveItems: tripItems,
+          bills: sessionBills,
+          isFinal: false,
+        }}
+        contacts={whatsappContacts}
+        onAddContact={onAddWhatsAppContact}
+        onDeleteContact={onDeleteWhatsAppContact}
+        onLoadPurchases={onLoadPurchases}
+        onLogExport={onLogExport}
+        showEstimateToggle
+        showRemainingToggle
+        onCopied={onNotify}
+      />
     </div>
   );
 };

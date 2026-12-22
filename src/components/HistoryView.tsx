@@ -7,7 +7,6 @@ import {
   TrendingDown,
   TrendingUp,
   Minus,
-  FileSpreadsheet,
   CheckCircle2,
   AlertTriangle,
   Loader2,
@@ -17,6 +16,7 @@ import {
   Trash2,
   Pencil,
   RotateCcw,
+  Share2,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -35,14 +35,16 @@ import {
   type BillStatus,
   type PriceHistoryEntry,
   type ShoppingSession,
+  type WhatsAppContact,
 } from '../types';
 import { formatDateShort, formatINR } from '../lib/units';
 import { fromPaise, reconcileBillPaise } from '../lib/money';
 import { validateSavedBillMath } from '../lib/billMath';
 import { compareActualPurchases } from '../lib/itemComparison';
-import { exportBillsCSV, exportTripsCSV, exportTripsPDF } from '../lib/exports';
+import { buildSessionReportInput } from '../lib/shareList';
 import { getLocalReceiptImage } from '../lib/storage';
 import { ItemComparisonPanel } from './ItemComparisonPanel';
+import { ShareListSheet } from './ShareListSheet';
 import { StatusBadge } from './StatusBadge';
 import { getBillStatusTone } from '../lib/statusTheme';
 import type { DeletedTripSnapshot } from '../lib/db';
@@ -84,6 +86,10 @@ interface HistoryViewProps {
   onLogExport: (kind: 'export_csv' | 'export_pdf', summary: string) => Promise<void>;
   initialSelectedSession?: ShoppingSession | null;
   onClearSelectedSession?: () => void;
+  whatsappContacts?: WhatsAppContact[];
+  onAddWhatsAppContact?: (input: { name: string; phone: string }) => void;
+  onDeleteWhatsAppContact?: (id: string) => void;
+  onNotify?: (msg: string) => void;
 }
 
 type HistoryTab = 'trips' | 'prices' | 'bills';
@@ -108,6 +114,10 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   onLogExport,
   initialSelectedSession,
   onClearSelectedSession,
+  whatsappContacts = [],
+  onAddWhatsAppContact,
+  onDeleteWhatsAppContact,
+  onNotify,
 }) => {
   const [tab, setTab] = useState<HistoryTab>('trips');
   const [search, setSearch] = useState('');
@@ -131,6 +141,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   );
   const [purchasesCache, setPurchasesCache] = useState<Record<string, ActualPurchase[]>>({});
   const [loadingPurchases, setLoadingPurchases] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [tripsShareOpen, setTripsShareOpen] = useState(false);
+  const [billsShareOpen, setBillsShareOpen] = useState(false);
   const [selectedPriceKey, setSelectedPriceKey] = useState<string>('');
   const [receiptPreview, setReceiptPreview] = useState<{
     bill: Bill;
@@ -254,23 +267,6 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const activePriceGroup =
     priceGroups.find((g) => g.groupKey === selectedPriceKey) || priceGroups[0] || null;
 
-  const handleExportTrips = async (format: 'csv' | 'pdf') => {
-    const map: Record<string, ActualPurchase[]> = { ...purchasesCache };
-    for (const s of filteredSessions) {
-      if (!map[s.id]) {
-        map[s.id] = await onLoadPurchases(s.id);
-      }
-    }
-    setPurchasesCache(map);
-    if (format === 'csv') {
-      exportTripsCSV(filteredSessions, map);
-      await onLogExport('export_csv', `Exported ${filteredSessions.length} trips to CSV`);
-    } else {
-      exportTripsPDF('Shopping History Report', filteredSessions, map);
-      await onLogExport('export_pdf', `Exported ${filteredSessions.length} trips to PDF`);
-    }
-  };
-
   const openReceiptPreview = async (bill: Bill) => {
     setReceiptPreview({ bill, url: null, source: 'none', loading: true });
 
@@ -324,19 +320,19 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             setSelectedSession(null);
             onClearSelectedSession?.();
           }}
-          className="inline-flex items-center gap-1.5 min-h-[42px] px-3 rounded-xl text-sm font-semibold text-[#0F5C4C] dark:text-[#5FD1B6] hover:bg-white dark:hover:bg-[#192320] cursor-pointer"
+          className="inline-flex items-center gap-1.5 min-h-[42px] px-3 rounded-xl text-sm font-semibold text-[#0A5C48] dark:text-[#5FD1B6] hover:bg-white dark:hover:bg-[#151C25] cursor-pointer"
         >
           <ChevronLeft className="w-4 h-4" />
           Back to history
         </button>
 
-        <div className="bg-white dark:bg-[#192320] rounded-3xl p-6 shadow-sm space-y-4">
+        <div className="super-card rounded-3xl p-6 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
             <div>
-              <h2 className="text-xl font-extrabold text-[#1A2421] dark:text-[#F4F1EA]">
+              <h2 className="text-xl font-extrabold text-[#111827] dark:text-[#F3F6FA]">
                 {selectedSession.title}
               </h2>
-              <p className="text-xs text-[#5C6B66] dark:text-[#A3B3AE] mt-1">
+              <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] mt-1">
                 {formatDateShort(selectedSession.tripDate)}
                 {selectedSession.shopNames.length > 0 ? ` · ${selectedSession.shopNames.join(', ')}` : ''}
                 {` · ${selectedSession.purchasedCount} purchased, ${selectedSession.pendingCount} pending`}
@@ -346,24 +342,27 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               <button
                 type="button"
                 onClick={async () => {
-                  const data = rows.length ? rows : await onLoadPurchases(selectedSession.id);
-                  exportTripsPDF(
-                    selectedSession.title,
-                    [selectedSession],
-                    { [selectedSession.id]: data },
-                    `trip-${selectedSession.tripDate}.pdf`,
-                  );
+                  if (!purchasesCache[selectedSession.id]) {
+                    try {
+                      const data = await onLoadPurchases(selectedSession.id);
+                      setPurchasesCache((prev) => ({ ...prev, [selectedSession.id]: data }));
+                    } catch {
+                      // Share summary even if itemized load fails
+                    }
+                  }
+                  setShareOpen(true);
                 }}
-                className="min-h-[40px] px-3.5 rounded-xl bg-[#FAF6F0] dark:bg-[#24322E] text-xs font-semibold text-[#1A2421] dark:text-[#F4F1EA] inline-flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[42px] px-4 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
               >
-                <Download className="w-3.5 h-3.5" />
-                PDF
+                <Share2 className="w-3.5 h-3.5 shrink-0" />
+                <span>Share &amp; Download</span>
+                <Download className="w-3.5 h-3.5 shrink-0" />
               </button>
               {onRequestDeleteTrip && (
                 <button
                   type="button"
                   onClick={() => onRequestDeleteTrip(selectedSession)}
-                  className="min-h-[40px] px-3.5 rounded-xl bg-red-50 hover:bg-red-100 dark:bg-red-500/15 dark:hover:bg-red-500/25 border border-red-200 dark:border-red-400/30 text-xs font-semibold text-red-700 dark:text-red-200 inline-flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[42px] px-3.5 rounded-xl bg-red-50 hover:bg-red-100 dark:bg-red-500/15 dark:hover:bg-red-500/25 border border-red-200 dark:border-red-400/30 text-xs font-semibold text-red-700 dark:text-red-200 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   Delete Trip
@@ -372,36 +371,50 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-3 pt-4 border-t border-[#1A2421]/8 dark:border-white/10">
+          <div className="grid grid-cols-3 gap-3 pt-4 border-t border-[#111827]/8 dark:border-white/10">
             <div>
-              <p className="text-xs text-[#5C6B66]">Estimated</p>
+              <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5]">Estimated</p>
               <p className="text-lg font-bold tabular-nums">{formatINR(selectedSession.estimatedTotal)}</p>
             </div>
             <div>
-              <p className="text-xs text-[#5C6B66]">Final actual</p>
+              <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5]">Final actual</p>
               <p className="text-lg font-bold tabular-nums">{formatINR(selectedSession.finalActualTotal)}</p>
             </div>
             <div>
-              <p className="text-xs text-[#5C6B66]">{saved ? 'Saved' : 'Overspent'}</p>
+              <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5]">{saved ? 'Saved' : 'Overspent'}</p>
               <p className={`text-lg font-bold tabular-nums ${saved ? 'text-emerald-700 dark:text-emerald-400' : 'text-[#B94B12] dark:text-[#FFB48C]'}`}>
                 {formatINR(Math.abs(selectedSession.savingsOrOverspend))}
               </p>
             </div>
           </div>
           {selectedSession.finalAdjustmentNote && (
-            <p className="text-xs text-[#5C6B66] dark:text-[#A3B3AE]">
+            <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5]">
               Adjustment note: {selectedSession.finalAdjustmentNote}
             </p>
           )}
+        <ShareListSheet
+          open={shareOpen}
+          onClose={() => setShareOpen(false)}
+          title={selectedSession.title || 'Completed Trip'}
+          mode="completed_trip"
+          completedSession={selectedSession}
+          completedReport={buildSessionReportInput(selectedSession, rows, sessionBills)}
+          contacts={whatsappContacts}
+          onAddContact={onAddWhatsAppContact}
+          onDeleteContact={onDeleteWhatsAppContact}
+          onLoadPurchases={onLoadPurchases}
+          onLogExport={onLogExport}
+          onCopied={onNotify}
+        />
         </div>
 
         <section>
           {loadingPurchases ? (
-            <div className="bg-white dark:bg-[#192320] rounded-3xl p-8 flex justify-center">
-              <Loader2 className="w-5 h-5 animate-spin text-[#0F5C4C]" />
+            <div className="bg-white dark:bg-[#151C25] rounded-3xl p-8 flex justify-center">
+              <Loader2 className="w-5 h-5 animate-spin text-[#0A5C48]" />
             </div>
           ) : rows.length === 0 ? (
-            <div className="bg-white dark:bg-[#192320] rounded-3xl p-6 text-center text-xs text-[#5C6B66]">
+            <div className="bg-white dark:bg-[#151C25] rounded-3xl p-6 text-center text-xs text-[#5B6472] dark:text-[#9CA7B5]">
               No line-item snapshots found for this trip.
             </div>
           ) : (
@@ -414,10 +427,10 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
         {sessionBills.length > 0 && (
           <section>
-            <h3 className="text-sm font-bold text-[#1A2421] dark:text-[#F4F1EA] mb-2.5">
+            <h3 className="text-sm font-bold text-[#111827] dark:text-[#F3F6FA] mb-2.5">
               Attached bills ({sessionBills.length})
             </h3>
-            <div className="bg-white dark:bg-[#192320] rounded-3xl shadow-sm divide-y divide-[#1A2421]/6 dark:divide-white/8 overflow-hidden">
+            <div className="bg-white dark:bg-[#151C25] rounded-3xl shadow-sm divide-y divide-[#111827]/6 dark:divide-white/8 overflow-hidden">
               {sessionBills.map((b) => {
                 const mathCheck = validateSavedBillMath(b);
                 const billTone = getBillStatusTone(b.status, mathCheck.status);
@@ -426,12 +439,12 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     key={b.id}
                     type="button"
                     onClick={() => void openReceiptPreview(b)}
-                    className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[#FAF6F0]/60 dark:hover:bg-white/5 cursor-pointer"
+                    className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[#F4F6F9]/60 dark:hover:bg-white/5 cursor-pointer"
                   >
                     <div className="min-w-0 space-y-1">
                       <p className="text-sm font-semibold truncate">{b.shopName || 'Store bill'}</p>
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-xs text-[#5C6B66]">{b.purchaseDate}</span>
+                        <span className="text-xs text-[#5B6472] dark:text-[#9CA7B5]">{b.purchaseDate}</span>
                         <StatusBadge
                           tone={billTone}
                           label={BILL_STATUS_LABELS[b.status]}
@@ -460,7 +473,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     <div className="space-y-5 pb-20 lg:pb-6">
       {/* Sub-navigation */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="bg-white dark:bg-[#192320] p-1 rounded-2xl shadow-sm inline-grid grid-cols-3 gap-1 w-full sm:w-auto">
+        <div className="bg-white dark:bg-[#151C25] p-1 rounded-2xl shadow-sm inline-grid grid-cols-3 gap-1 w-full sm:w-auto">
           {[
             { id: 'trips' as const, label: `Trips (${completedSessions.length})` },
             { id: 'prices' as const, label: `Price History` },
@@ -472,8 +485,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               onClick={() => setTab(t.id)}
               className={`min-h-[40px] px-4 rounded-xl text-xs font-semibold whitespace-nowrap cursor-pointer ${
                 tab === t.id
-                  ? 'bg-[#0F5C4C] text-white'
-                  : 'text-[#5C6B66] dark:text-[#A3B3AE]'
+                  ? 'bg-[#0A5C48] text-white'
+                  : 'text-[#5B6472] dark:text-[#9CA7B5]'
               }`}
             >
               {t.label}
@@ -481,33 +494,24 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
           ))}
         </div>
 
-        <div className="flex gap-2">
-          {tab === 'trips' && completedSessions.length > 0 && (
-            <>
-              <button
-                type="button"
-                onClick={() => void handleExportTrips('csv')}
-                className="min-h-[40px] px-3.5 rounded-xl bg-white dark:bg-[#192320] text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm cursor-pointer"
-              >
-                <FileSpreadsheet className="w-3.5 h-3.5 text-[#0F5C4C]" />
-                CSV
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleExportTrips('pdf')}
-                className="min-h-[40px] px-3.5 rounded-xl bg-white dark:bg-[#192320] text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5 text-[#D95D1A]" />
-                PDF
-              </button>
-            </>
+        <div className="flex flex-wrap gap-2">
+          {tab === 'trips' && filteredSessions.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setTripsShareOpen(true)}
+              className="min-h-[42px] px-4 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm cursor-pointer whitespace-nowrap transition-colors"
+            >
+              <Share2 className="w-3.5 h-3.5 shrink-0" />
+              <span>Share &amp; Download</span>
+              <Download className="w-3.5 h-3.5 shrink-0" />
+            </button>
           )}
           {tab === 'bills' && (
             <>
               <button
                 type="button"
                 onClick={onOpenScanner}
-                className="min-h-[40px] px-3.5 rounded-xl bg-[#0F5C4C] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[42px] px-3.5 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
                 <ScanLine className="w-3.5 h-3.5" />
                 Scan bill
@@ -515,11 +519,12 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               {bills.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => exportBillsCSV(bills)}
-                  className="min-h-[40px] px-3.5 rounded-xl bg-white dark:bg-[#192320] text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm cursor-pointer"
+                  onClick={() => setBillsShareOpen(true)}
+                  className="min-h-[42px] px-4 rounded-xl bg-white dark:bg-[#151C25] text-[#0A5C48] dark:text-[#5FD1B6] text-xs font-bold inline-flex items-center gap-1.5 shadow-sm cursor-pointer whitespace-nowrap hover:bg-[#F4F6F9] dark:hover:bg-[#1B2430] transition-colors"
                 >
-                  <FileSpreadsheet className="w-3.5 h-3.5 text-[#0F5C4C]" />
-                  CSV
+                  <Share2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Share &amp; Download</span>
+                  <Download className="w-3.5 h-3.5 shrink-0" />
                 </button>
               )}
             </>
@@ -530,13 +535,13 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       {/* Search & filters */}
       <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
         <div className="relative sm:col-span-5">
-          <Search className="w-4 h-4 text-[#5C6B66] absolute left-3.5 top-1/2 -translate-y-1/2" />
+          <Search className="w-4 h-4 text-[#5B6472] dark:text-[#9CA7B5] absolute left-3.5 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={tab === 'prices' ? 'Search item price history' : 'Search trips or shop'}
-            className="w-full min-h-[44px] pl-10 pr-4 rounded-xl bg-white dark:bg-[#192320] text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-[#0F5C4C]/30"
+            className="w-full min-h-[44px] pl-10 pr-4 rounded-xl bg-white dark:bg-[#151C25] text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-[#0A5C48]/30"
           />
         </div>
         {tab === 'trips' && (
@@ -544,7 +549,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             <select
               value={shopFilter}
               onChange={(e) => setShopFilter(e.target.value)}
-              className="sm:col-span-3 min-h-[44px] px-3 rounded-xl bg-white dark:bg-[#192320] text-xs font-semibold text-[#5C6B66] dark:text-[#C4D1CC] shadow-sm"
+              className="sm:col-span-3 min-h-[44px] px-3 rounded-xl bg-white dark:bg-[#151C25] text-xs font-semibold text-[#5B6472] dark:text-[#9CA7B5] shadow-sm"
             >
               <option value="all">All shops</option>
               {allShops.map((sh) => (
@@ -556,14 +561,14 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               value={dateFrom}
               onChange={(e) => setDateFrom(e.target.value)}
               aria-label="From date"
-              className="sm:col-span-2 min-h-[44px] px-2.5 rounded-xl bg-white dark:bg-[#192320] text-xs shadow-sm"
+              className="sm:col-span-2 min-h-[44px] px-2.5 rounded-xl bg-white dark:bg-[#151C25] text-xs shadow-sm"
             />
             <input
               type="date"
               value={dateTo}
               onChange={(e) => setDateTo(e.target.value)}
               aria-label="To date"
-              className="sm:col-span-2 min-h-[44px] px-2.5 rounded-xl bg-white dark:bg-[#192320] text-xs shadow-sm"
+              className="sm:col-span-2 min-h-[44px] px-2.5 rounded-xl bg-white dark:bg-[#151C25] text-xs shadow-sm"
             />
           </>
         )}
@@ -591,7 +596,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     <button
                       type="button"
                       onClick={() => void onRestoreTrip(snap)}
-                      className="min-h-[34px] px-3 rounded-lg bg-white dark:bg-[#192320] border border-amber-300 dark:border-amber-400/40 text-xs font-bold text-amber-900 dark:text-amber-200 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                      className="min-h-[34px] px-3 rounded-lg bg-white dark:bg-[#151C25] border border-amber-300 dark:border-amber-400/40 text-xs font-bold text-amber-900 dark:text-amber-200 inline-flex items-center gap-1 shrink-0 cursor-pointer"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
                       Restore
@@ -603,20 +608,20 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
           )}
 
           {filteredSessions.length === 0 ? (
-            <div className="bg-white dark:bg-[#192320] rounded-3xl p-8 shadow-sm text-center">
-              <p className="text-sm font-semibold text-[#1A2421] dark:text-[#F4F1EA]">
+            <div className="bg-white dark:bg-[#151C25] rounded-3xl p-8 shadow-sm text-center">
+              <p className="text-sm font-semibold text-[#111827] dark:text-[#F3F6FA]">
                 No completed shopping trips found
               </p>
-              <p className="text-xs text-[#5C6B66] dark:text-[#A3B3AE] mt-1">
+              <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] mt-1">
                 Complete a shopping trip to preserve its final bills, purchases, and savings permanently here.
               </p>
             </div>
           ) : (
-            <div className="bg-white dark:bg-[#192320] rounded-3xl shadow-sm divide-y divide-[#1A2421]/6 dark:divide-white/8 overflow-hidden">
+            <div className="bg-white dark:bg-[#151C25] rounded-3xl shadow-sm divide-y divide-[#111827]/6 dark:divide-white/8 overflow-hidden">
               {filteredSessions.map((trip) => (
                 <div
                   key={trip.id}
-                  className="px-5 py-4 flex items-center justify-between gap-3 hover:bg-[#FAF6F0]/60 dark:hover:bg-white/5"
+                  className="px-5 py-4 flex items-center justify-between gap-3 hover:bg-[#F4F6F9]/60 dark:hover:bg-white/5"
                 >
                   <button
                     type="button"
@@ -625,18 +630,18 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                   >
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
-                        <p className="text-sm font-semibold text-[#1A2421] dark:text-[#F4F1EA] truncate">
+                        <p className="text-sm font-semibold text-[#111827] dark:text-[#F3F6FA] truncate">
                           {trip.title}
                         </p>
                         <StatusBadge tone="completed" label="Completed" />
                       </div>
-                      <p className="text-xs text-[#5C6B66] dark:text-[#A3B3AE] mt-0.5 truncate">
+                      <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] mt-0.5 truncate">
                         {formatDateShort(trip.tripDate)} · {trip.purchasedCount} items · Est. {formatINR(trip.estimatedTotal)}
                         {trip.shopNames.length > 0 ? ` · ${trip.shopNames.join(', ')}` : ''}
                       </p>
                     </div>
                     <div className="text-right shrink-0">
-                      <p className="text-base font-bold tabular-nums text-[#1A2421] dark:text-[#F4F1EA]">
+                      <p className="text-base font-bold tabular-nums text-[#111827] dark:text-[#F3F6FA]">
                         {formatINR(trip.finalActualTotal)}
                       </p>
                       <p className={`text-xs font-semibold tabular-nums ${trip.savingsOrOverspend >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-700 dark:text-red-300'}`}>
@@ -666,15 +671,15 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       {/* Price History Tab */}
       {tab === 'prices' && (
         priceGroups.length === 0 ? (
-          <div className="bg-white dark:bg-[#192320] rounded-3xl p-8 shadow-sm text-center">
+          <div className="bg-white dark:bg-[#151C25] rounded-3xl p-8 shadow-sm text-center">
             <p className="text-sm font-semibold">No price history yet</p>
-            <p className="text-xs text-[#5C6B66] mt-1">
+            <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] mt-1">
               Prices are automatically normalized (e.g. ₹50 per 500 g = ₹100/kg) every time you complete a trip.
             </p>
           </div>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-            <div className="lg:col-span-5 bg-white dark:bg-[#192320] rounded-3xl shadow-sm divide-y divide-[#1A2421]/6 dark:divide-white/8 overflow-hidden">
+            <div className="lg:col-span-5 bg-white dark:bg-[#151C25] rounded-3xl shadow-sm divide-y divide-[#111827]/6 dark:divide-white/8 overflow-hidden">
               {priceGroups.map((g) => {
                 const selected = activePriceGroup?.groupKey === g.groupKey;
                 const diff = g.previous !== null ? g.latest - g.previous : 0;
@@ -684,12 +689,12 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     type="button"
                     onClick={() => setSelectedPriceKey(g.groupKey)}
                     className={`w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer ${
-                      selected ? 'bg-[#0F5C4C]/8 dark:bg-[#5FD1B6]/10' : 'hover:bg-[#FAF6F0]/60 dark:hover:bg-white/5'
+                      selected ? 'bg-[#0A5C48]/8 dark:bg-[#5FD1B6]/10' : 'hover:bg-[#F4F6F9]/60 dark:hover:bg-white/5'
                     }`}
                   >
                     <div className="min-w-0">
                       <p className="text-sm font-semibold truncate">{g.itemName}</p>
-                      <p className="text-xs text-[#5C6B66] truncate">
+                      <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] truncate">
                         {g.category} · {g.entries.length} record{g.entries.length === 1 ? '' : 's'}
                       </p>
                     </div>
@@ -699,7 +704,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                       </p>
                       {g.previous !== null && (
                         <p className={`text-xs inline-flex items-center gap-0.5 tabular-nums ${
-                          diff < 0 ? 'text-emerald-700 dark:text-emerald-400' : diff > 0 ? 'text-[#B94B12] dark:text-[#FFB48C]' : 'text-[#5C6B66]'
+                          diff < 0 ? 'text-emerald-700 dark:text-emerald-400' : diff > 0 ? 'text-[#B94B12] dark:text-[#FFB48C]' : 'text-[#5B6472] dark:text-[#9CA7B5]'
                         }`}>
                           {diff < 0 ? <TrendingDown className="w-3 h-3" /> : diff > 0 ? <TrendingUp className="w-3 h-3" /> : <Minus className="w-3 h-3" />}
                           {diff === 0 ? 'Same' : `${diff > 0 ? '+' : ''}${formatINR(diff)}`}
@@ -712,12 +717,12 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             </div>
 
             {activePriceGroup && (
-              <div className="lg:col-span-7 bg-white dark:bg-[#192320] rounded-3xl p-6 shadow-sm space-y-5">
+              <div className="lg:col-span-7 super-card rounded-3xl p-6 space-y-5">
                 <div>
-                  <h3 className="text-lg font-extrabold text-[#1A2421] dark:text-[#F4F1EA]">
+                  <h3 className="text-lg font-extrabold text-[#111827] dark:text-[#F3F6FA]">
                     {activePriceGroup.itemName}
                   </h3>
-                  <p className="text-xs text-[#5C6B66] mt-0.5">
+                  <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] mt-0.5">
                     Normalized per {activePriceGroup.baseUnit} · compatible units only
                   </p>
                 </div>
@@ -729,8 +734,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     { label: 'Highest', value: activePriceGroup.highest },
                     { label: 'Average', value: activePriceGroup.average },
                   ].map((m) => (
-                    <div key={m.label} className="rounded-2xl bg-[#FAF6F0] dark:bg-[#151E1B] p-3">
-                      <p className="text-[11px] text-[#5C6B66]">{m.label}</p>
+                    <div key={m.label} className="rounded-2xl bg-[#F4F6F9] dark:bg-[#0D1218] p-3">
+                      <p className="text-[11px] text-[#5B6472] dark:text-[#9CA7B5]">{m.label}</p>
                       <p className="text-base font-bold tabular-nums mt-0.5">
                         {formatINR(m.value)}/{activePriceGroup.baseUnit}
                       </p>
@@ -758,10 +763,10 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                 )}
 
                 <div>
-                  <h4 className="text-xs font-semibold text-[#5C6B66] mb-2">Shop comparison</h4>
+                  <h4 className="text-xs font-semibold text-[#5B6472] dark:text-[#9CA7B5] mb-2">Shop comparison</h4>
                   <div className="space-y-2">
                     {activePriceGroup.shopComparison.map((sc) => (
-                      <div key={sc.shop} className="flex items-center justify-between text-sm py-1.5 border-b border-[#1A2421]/6 dark:border-white/8 last:border-0">
+                      <div key={sc.shop} className="flex items-center justify-between text-sm py-1.5 border-b border-[#111827]/6 dark:border-white/8 last:border-0">
                         <span>{sc.shop} ({sc.count}x)</span>
                         <span className="font-bold tabular-nums">{formatINR(sc.avgPrice)}/{activePriceGroup.baseUnit}</span>
                       </div>
@@ -777,15 +782,15 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       {/* Bills Tab */}
       {tab === 'bills' && (
         bills.length === 0 ? (
-          <div className="bg-white dark:bg-[#192320] rounded-3xl p-8 shadow-sm text-center">
-            <ReceiptText className="w-8 h-8 text-[#5C6B66] mx-auto mb-2" />
+          <div className="bg-white dark:bg-[#151C25] rounded-3xl p-8 shadow-sm text-center">
+            <ReceiptText className="w-8 h-8 text-[#5B6472] dark:text-[#9CA7B5] mx-auto mb-2" />
             <p className="text-sm font-semibold">No scanned bills yet</p>
-            <p className="text-xs text-[#5C6B66] mt-1">
+            <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] mt-1">
               Scan grocery receipts during or after shopping to keep digital records and verify totals.
             </p>
           </div>
         ) : (
-          <div className="bg-white dark:bg-[#192320] rounded-3xl shadow-sm divide-y divide-[#1A2421]/6 dark:divide-white/8 overflow-hidden">
+          <div className="bg-white dark:bg-[#151C25] rounded-3xl shadow-sm divide-y divide-[#111827]/6 dark:divide-white/8 overflow-hidden">
             {bills.map((b) => {
               const mathCheck = validateSavedBillMath(b);
               const excluded = b.includedInActual === false || b.status === 'duplicate' || b.status === 'void' || b.status === 'excluded';
@@ -800,10 +805,10 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     <p className="text-sm font-semibold truncate flex items-center gap-2">
                       <span>{b.shopName || 'Store receipt'}</span>
                       {b.receiptNumber && (
-                        <span className="text-[11px] font-normal text-[#5C6B66]">#{b.receiptNumber}</span>
+                        <span className="text-[11px] font-normal text-[#5B6472] dark:text-[#9CA7B5]">#{b.receiptNumber}</span>
                       )}
                     </p>
-                    <div className="text-xs text-[#5C6B66] flex flex-wrap items-center gap-1.5">
+                    <div className="text-xs text-[#5B6472] dark:text-[#9CA7B5] flex flex-wrap items-center gap-1.5">
                       <span>{formatDateShort(b.purchaseDate)} · {b.lineItems.length} items</span>
                       <StatusBadge
                         tone={billTone}
@@ -829,7 +834,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         />
                       )}
                       {b.driveFileId && (
-                        <span className="inline-flex items-center gap-0.5 text-[#0F5C4C] dark:text-[#5FD1B6] font-semibold">
+                        <span className="inline-flex items-center gap-0.5 text-[#0A5C48] dark:text-[#5FD1B6] font-semibold">
                           <HardDrive className="w-3 h-3" />
                           Drive
                         </span>
@@ -863,14 +868,14 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       {/* Receipt Preview Modal */}
       {receiptPreview && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-lg bg-white dark:bg-[#192320] rounded-3xl p-5 max-h-[90vh] overflow-y-auto space-y-4">
+          <div className="w-full max-w-lg bg-white dark:bg-[#151C25] rounded-3xl p-5 max-h-[90vh] overflow-y-auto space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h3 className="text-base font-bold">
                   {receiptPreview.bill.shopName || 'Receipt'}
                   {receiptPreview.bill.receiptNumber ? ` #${receiptPreview.bill.receiptNumber}` : ''}
                 </h3>
-                <p className="text-xs text-[#5C6B66]">
+                <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5]">
                   {formatDateShort(receiptPreview.bill.purchaseDate)} · {BILL_STATUS_LABELS[receiptPreview.bill.status]}
                   {receiptPreview.bill.driveFileId ? ' · Backed up on Drive' : ' · Device cache'}
                 </p>
@@ -904,7 +909,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     setConfirmDeleteBill(false);
                     setReceiptPreview(null);
                   }}
-                  className="min-h-[38px] px-3 rounded-xl bg-[#F4F6F9] dark:bg-[#24322E] text-xs font-semibold cursor-pointer"
+                  className="min-h-[38px] px-3 rounded-xl bg-[#F4F6F9] dark:bg-[#1B2430] text-xs font-semibold cursor-pointer"
                 >
                   Close
                 </button>
@@ -913,20 +918,20 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
             {receiptPreview.loading ? (
               <div className="py-10 flex justify-center">
-                <Loader2 className="w-6 h-6 animate-spin text-[#0F5C4C]" />
+                <Loader2 className="w-6 h-6 animate-spin text-[#0A5C48]" />
               </div>
             ) : receiptPreview.url ? (
               receiptPreview.url.startsWith('data:application/pdf') ||
               (receiptPreview.source === 'drive' && receiptPreview.bill.driveWebViewLink) ? (
-                <div className="rounded-2xl bg-[#FAF6F0] dark:bg-[#151E1B] p-4 flex flex-wrap items-center justify-between gap-3">
-                  <span className="text-xs text-[#5C6B66]">
+                <div className="rounded-2xl bg-[#F4F6F9] dark:bg-[#0D1218] p-4 flex flex-wrap items-center justify-between gap-3">
+                  <span className="text-xs text-[#5B6472] dark:text-[#9CA7B5]">
                     {receiptPreview.source === 'drive' ? 'Loaded from personal Google Drive' : 'Saved PDF receipt'}
                   </span>
                   <div className="flex gap-2">
                     <a
                       href={receiptPreview.url}
                       download={`receipt-${receiptPreview.bill.purchaseDate}`}
-                      className="min-h-[38px] px-3 rounded-xl bg-[#0F5C4C] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                      className="min-h-[38px] px-3 rounded-xl bg-[#0A5C48] text-white text-xs font-semibold inline-flex items-center gap-1.5"
                     >
                       <Download className="w-3.5 h-3.5" />
                       Download
@@ -936,7 +941,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         href={receiptPreview.bill.driveWebViewLink}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="min-h-[38px] px-3 rounded-xl bg-white dark:bg-[#24322E] text-xs font-semibold inline-flex items-center gap-1.5"
+                        className="min-h-[38px] px-3 rounded-xl bg-white dark:bg-[#1B2430] text-xs font-semibold inline-flex items-center gap-1.5"
                       >
                         Open in Drive
                         <ExternalLink className="w-3.5 h-3.5" />
@@ -948,17 +953,17 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                 <img
                   src={receiptPreview.url}
                   alt="Saved receipt"
-                  className="w-full rounded-2xl max-h-72 object-contain bg-[#FAF6F0]"
+                  className="w-full rounded-2xl max-h-72 object-contain bg-[#F4F6F9]"
                 />
               )
             ) : (
-              <p className="text-xs text-[#5C6B66] bg-[#FAF6F0] dark:bg-[#151E1B] rounded-xl p-3">
+              <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] bg-[#F4F6F9] dark:bg-[#0D1218] rounded-xl p-3">
                 Receipt file is not cached on this device. Extracted totals and line items remain synced below.
               </p>
             )}
 
             {receiptPreview.driveNotice && (
-              <div className="rounded-xl bg-[#D95D1A]/10 text-[#9B3E0E] dark:text-[#FFB48C] p-3 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="rounded-xl bg-[#E05A16]/10 text-[#9B3E0E] dark:text-[#FFB48C] p-3 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <span>{receiptPreview.driveNotice}</span>
                 {onReconnectDrive && (
                   <button
@@ -967,7 +972,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                       await onReconnectDrive();
                       await openReceiptPreview(receiptPreview.bill);
                     }}
-                    className="min-h-[36px] px-3 rounded-lg bg-[#D95D1A] text-white font-semibold shrink-0 cursor-pointer"
+                    className="min-h-[36px] px-3 rounded-lg bg-[#E05A16] text-white font-semibold shrink-0 cursor-pointer"
                   >
                     Reconnect Drive
                   </button>
@@ -1126,7 +1131,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                 </div>
               </div>
             ) : (
-            <div className="divide-y divide-[#1A2421]/6 dark:divide-white/8 text-sm">
+            <div className="divide-y divide-[#111827]/6 dark:divide-white/8 text-sm">
               {receiptPreview.bill.lineItems.map((li, i) => (
                 <div key={i} className="py-2 flex justify-between gap-2">
                   <span>{li.name} ({li.quantity} {li.unit})</span>
@@ -1134,13 +1139,13 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                 </div>
               ))}
               {receiptPreview.bill.tax > 0 && (
-                <div className="py-1.5 flex justify-between text-xs text-[#5C6B66]">
+                <div className="py-1.5 flex justify-between text-xs text-[#5B6472] dark:text-[#9CA7B5]">
                   <span>Tax / GST</span>
                   <span className="tabular-nums">{formatINR(receiptPreview.bill.tax, true)}</span>
                 </div>
               )}
               {(receiptPreview.bill.otherCharges || 0) > 0 && (
-                <div className="py-1.5 flex justify-between text-xs text-[#5C6B66]">
+                <div className="py-1.5 flex justify-between text-xs text-[#5B6472] dark:text-[#9CA7B5]">
                   <span>Other / round-off</span>
                   <span className="tabular-nums">{formatINR(receiptPreview.bill.otherCharges || 0, true)}</span>
                 </div>
@@ -1159,9 +1164,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             )}
 
             {onUpdateBill && (
-              <div className="pt-3 border-t border-[#1A2421]/8 dark:border-white/10 space-y-2.5">
+              <div className="pt-3 border-t border-[#111827]/8 dark:border-white/10 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="text-xs font-semibold text-[#5C6B66]">Bill status</label>
+                  <label className="text-xs font-semibold text-[#5B6472] dark:text-[#9CA7B5]">Bill status</label>
                   <select
                     value={receiptPreview.bill.status}
                     onChange={async (e) => {
@@ -1187,7 +1192,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                           : null,
                       );
                     }}
-                    className="min-h-[38px] px-3 rounded-xl bg-[#FAF6F0] dark:bg-[#24322E] text-xs font-semibold text-[#1A2421] dark:text-[#F4F1EA] border border-[#1A2421]/10 dark:border-white/10"
+                    className="min-h-[38px] px-3 rounded-xl bg-[#F4F6F9] dark:bg-[#1B2430] text-xs font-semibold text-[#111827] dark:text-[#F3F6FA] border border-[#111827]/10 dark:border-white/10"
                   >
                     {(['pending_review', 'needs_correction', 'verified', 'unverified', 'duplicate', 'excluded', 'void'] as BillStatus[]).map(
                       (st) => (
@@ -1205,7 +1210,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     )}
                   </select>
                 </div>
-                <label className="flex items-center gap-2 text-xs text-[#5C6B66] cursor-pointer">
+                <label className="flex items-center gap-2 text-xs text-[#5B6472] dark:text-[#9CA7B5] cursor-pointer">
                   <input
                     type="checkbox"
                     checked={
@@ -1254,7 +1259,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteBill(false)}
-                          className="min-h-[36px] px-3 rounded-xl bg-[#F4F6F9] dark:bg-[#24322E] text-xs font-semibold cursor-pointer"
+                          className="min-h-[36px] px-3 rounded-xl bg-[#F4F6F9] dark:bg-[#1B2430] text-xs font-semibold cursor-pointer"
                         >
                           Cancel
                         </button>
@@ -1276,6 +1281,40 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
           </div>
         </div>
       )}
+
+      <ShareListSheet
+        open={tripsShareOpen}
+        onClose={() => setTripsShareOpen(false)}
+        title="Shopping History Report"
+        mode="trips_report"
+        tripsReport={{
+          title: 'Shopping History Report',
+          sessions: filteredSessions,
+          purchasesBySession: purchasesCache,
+        }}
+        contacts={whatsappContacts}
+        onAddContact={onAddWhatsAppContact}
+        onDeleteContact={onDeleteWhatsAppContact}
+        onLoadPurchases={onLoadPurchases}
+        onLogExport={onLogExport}
+        onCopied={onNotify}
+      />
+
+      <ShareListSheet
+        open={billsShareOpen}
+        onClose={() => setBillsShareOpen(false)}
+        title="Bills & Receipts Report"
+        mode="bills_report"
+        billsReport={{
+          title: 'Bills & Receipts Report',
+          bills,
+        }}
+        contacts={whatsappContacts}
+        onAddContact={onAddWhatsAppContact}
+        onDeleteContact={onDeleteWhatsAppContact}
+        onLogExport={onLogExport}
+        onCopied={onNotify}
+      />
     </div>
   );
 };

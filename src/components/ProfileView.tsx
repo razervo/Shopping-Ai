@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
   LogOut,
-  Download,
   ShieldCheck,
   Check,
   Loader2,
@@ -14,9 +13,12 @@ import {
   Users,
   CloudUpload,
   CloudDownload,
+  Lightbulb,
 } from 'lucide-react';
-import type { ActualPurchase, ShoppingSession, ThemePreference, UserProfile } from '../types';
-import { exportTripsCSV, exportTripsPDF } from '../lib/exports';
+import type {
+  ThemePreference,
+  UserProfile,
+} from '../types';
 import { lookupIndianPincode } from '../lib/pincode';
 import { validateProfileLocation } from '../lib/validation';
 import {
@@ -66,7 +68,6 @@ interface ProfileViewProps {
   profile: UserProfile | null;
   email: string;
   isGuestMode?: boolean;
-  completedSessions: ShoppingSession[];
   driveConnected: boolean;
   driveTokenExpired: boolean;
   driveBusy: boolean;
@@ -100,10 +101,9 @@ interface ProfileViewProps {
       >
     >,
   ) => Promise<void>;
-  onLoadPurchases: (sessionId: string) => Promise<ActualPurchase[]>;
-  onLogExport: (kind: 'export_csv' | 'export_pdf', summary: string) => Promise<void>;
   onSignOut: () => void;
   onSwitchAccount?: () => void;
+  onReplayCoachTips?: () => void;
   authSwitching?: boolean;
 }
 
@@ -111,7 +111,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   profile,
   email,
   isGuestMode = false,
-  completedSessions,
   driveConnected,
   driveTokenExpired,
   driveBusy,
@@ -126,10 +125,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onUpgradeGuestToGoogle,
   onOpenLegal,
   onSaveSettings,
-  onLoadPurchases,
-  onLogExport,
   onSignOut,
   onSwitchAccount,
+  onReplayCoachTips,
   authSwitching = false,
 }) => {
   const [displayName, setDisplayName] = useState(profile?.displayName || '');
@@ -162,7 +160,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [savingLoc, setSavingLoc] = useState(false);
-  const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
     setDisplayName(profile?.displayName || '');
@@ -277,31 +274,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     }
   };
 
-  const handleExportAll = async (fmt: 'csv' | 'pdf') => {
-    setExporting(true);
-    try {
-      const map: Record<string, ActualPurchase[]> = {};
-      for (const s of completedSessions) {
-        map[s.id] = await onLoadPurchases(s.id);
-      }
-      if (fmt === 'csv') {
-        exportTripsCSV(completedSessions, map, 'shopping-hisab-all-data.csv');
-        await onLogExport('export_csv', 'Exported full data archive CSV');
-      } else {
-        exportTripsPDF('Full Household Grocery Archive', completedSessions, map, 'shopping-hisab-all-data.pdf');
-        await onLogExport('export_pdf', 'Exported full data archive PDF');
-      }
-    } finally {
-      setExporting(false);
-    }
-  };
-
   const linkedEmail = profile?.driveAccountEmail || '';
 
   return (
-    <div className="max-w-2xl mx-auto space-y-6 pb-20 lg:pb-6">
+    <div className="max-w-2xl mx-auto space-y-6 pb-20 lg:pb-6 sm-fade-up">
       {/* Account Summary */}
-      <div className="bg-white dark:bg-[#192320] rounded-3xl p-6 shadow-sm flex items-center gap-4">
+      <div className="super-card rounded-3xl p-6 flex items-center gap-4">
         {profile?.photoURL ? (
           <img
             src={profile.photoURL}
@@ -310,16 +288,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             className="w-16 h-16 rounded-2xl object-cover shrink-0"
           />
         ) : (
-          <div className="w-16 h-16 rounded-2xl bg-[#0F5C4C] text-white text-2xl font-bold flex items-center justify-center shrink-0">
+          <div className="w-16 h-16 rounded-2xl bg-[#0A5C48] text-white text-2xl font-bold flex items-center justify-center shrink-0">
             {(profile?.displayName || 'H').charAt(0).toUpperCase()}
           </div>
         )}
         <div className="min-w-0">
-          <h1 className="text-xl font-extrabold text-[#1A2421] dark:text-[#F4F1EA] truncate">
+          <h1 className="text-xl font-extrabold text-[#111827] dark:text-[#F3F6FA] truncate">
             {profile?.displayName || 'Household Member'}
           </h1>
-          <p className="text-xs text-[#5C6B66] dark:text-[#A3B3AE] truncate">{email}</p>
-          <p className="text-xs text-[#0F5C4C] dark:text-[#5FD1B6] mt-1 font-medium">
+          <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] truncate">{email}</p>
+          <p className="text-xs text-[#0A5C48] dark:text-[#5FD1B6] mt-1 font-medium">
             Currency: Indian Rupee (₹)
           </p>
         </div>
@@ -329,53 +307,53 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       <PWAInstallButton variant="card" />
 
       {/* Personal Google Drive Storage & Sync */}
-      <section className="bg-white dark:bg-[#192320] rounded-3xl p-6 shadow-sm space-y-4">
+      <section className="super-card rounded-3xl p-6 space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0">
-            <div className="w-11 h-11 rounded-2xl bg-[#0F5C4C]/10 dark:bg-[#5FD1B6]/15 text-[#0F5C4C] dark:text-[#5FD1B6] flex items-center justify-center shrink-0">
+            <div className="w-11 h-11 rounded-2xl bg-[#0A5C48]/10 dark:bg-[#5FD1B6]/15 text-[#0A5C48] dark:text-[#5FD1B6] flex items-center justify-center shrink-0">
               <HardDrive className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-base font-bold text-[#1A2421] dark:text-[#F4F1EA]">
+              <h2 className="text-base font-bold text-[#111827] dark:text-[#F3F6FA]">
                 Personal Google Drive storage
               </h2>
-              <p className="text-xs text-[#5C6B66] dark:text-[#A3B3AE] mt-0.5 leading-relaxed">
+              <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] mt-0.5 leading-relaxed">
                 All your lists, trips, bills, price history, and receipt photos stay privately in your own 15 GB <strong>Google Drive &rarr; &ldquo;Shopping Hisab&rdquo;</strong> folder using <code>drive.file</code> access only, paired with instant offline storage on this phone.
               </p>
             </div>
           </div>
         </div>
 
-        <div className="rounded-2xl bg-[#FAF6F0] dark:bg-[#151E1B] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="rounded-2xl bg-[#F4F6F9] dark:bg-[#0D1218] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="min-w-0 space-y-1">
-            <p className="text-xs font-bold uppercase tracking-wide text-[#5C6B66] dark:text-[#A3B3AE]">
+            <p className="text-xs font-semibold text-[#5B6472] dark:text-[#9CA7B5]">
               Storage status
             </p>
             {isGuestMode ? (
               <div className="flex flex-wrap items-center gap-2">
                 <StatusBadge tone="pending" label="Device only (Free Offline)" />
-                <span className="text-xs text-[#5C6B66] dark:text-[#A3B3AE]">
+                <span className="text-xs text-[#5B6472] dark:text-[#9CA7B5]">
                   Connect Google Drive anytime to back up &amp; sync
                 </span>
               </div>
             ) : driveConnected && !driveTokenExpired ? (
               <div className="flex flex-wrap items-center gap-2">
                 <StatusBadge tone="completed" label="Drive Sync Active" />
-                {linkedEmail && <span className="text-xs text-[#5C6B66] dark:text-[#A3B3AE] truncate">{linkedEmail}</span>}
+                {linkedEmail && <span className="text-xs text-[#5B6472] dark:text-[#9CA7B5] truncate">{linkedEmail}</span>}
               </div>
             ) : driveTokenExpired || linkedEmail ? (
               <div className="flex flex-wrap items-center gap-2">
                 <StatusBadge tone="pending" label="Reconnect Drive needed" iconVariant="alert" />
-                {linkedEmail && <span className="text-xs text-[#5C6B66] dark:text-[#A3B3AE] truncate">{linkedEmail}</span>}
+                {linkedEmail && <span className="text-xs text-[#5B6472] dark:text-[#9CA7B5] truncate">{linkedEmail}</span>}
               </div>
             ) : (
               <div className="flex flex-wrap items-center gap-2">
                 <StatusBadge tone="not_started" label="Saved on this device" />
-                <span className="text-xs text-[#5C6B66] dark:text-[#A3B3AE]">Connect Drive to enable cloud backup</span>
+                <span className="text-xs text-[#5B6472] dark:text-[#9CA7B5]">Connect Drive to enable cloud backup</span>
               </div>
             )}
             {!isGuestMode && (
-              <p className="text-[11px] text-[#5C6B66] dark:text-[#98A8A2]">
+              <p className="text-[11px] text-[#5B6472] dark:text-[#9CA7B5]">
                 {driveSyncBusy
                   ? 'Syncing shopping-hisab-data.json to your Google Drive…'
                   : driveLastSyncMs > 0
@@ -393,7 +371,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 type="button"
                 disabled={driveBusy}
                 onClick={() => void onUpgradeGuestToGoogle()}
-                className="min-h-[44px] px-5 rounded-xl bg-[#0F5C4C] hover:bg-[#0B463A] text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                className="min-h-[44px] px-5 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
               >
                 {driveBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <HardDrive className="w-4 h-4" />}
                 Sign in &amp; Sync to Google Drive
@@ -405,7 +383,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     type="button"
                     disabled={driveBusy || driveSyncBusy}
                     onClick={() => void onSyncDriveNow()}
-                    className="min-h-[42px] px-3.5 rounded-xl bg-[#0F5C4C] hover:bg-[#0B463A] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    className="min-h-[42px] px-3.5 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
                     {driveSyncBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CloudUpload className="w-3.5 h-3.5" />}
                     Sync now
@@ -416,7 +394,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     type="button"
                     disabled={driveBusy || driveSyncBusy}
                     onClick={() => void onRestoreFromDrive()}
-                    className="min-h-[42px] px-3.5 rounded-xl bg-white dark:bg-[#24322E] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    className="min-h-[42px] px-3.5 rounded-xl bg-white dark:bg-[#1B2430] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
                     <CloudDownload className="w-3.5 h-3.5" />
                     Restore
@@ -426,7 +404,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   type="button"
                   disabled={driveBusy}
                   onClick={() => void onConnectDrive()}
-                  className="min-h-[42px] px-3.5 rounded-xl bg-white dark:bg-[#24322E] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  className="min-h-[42px] px-3.5 rounded-xl bg-white dark:bg-[#1B2430] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   {driveBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
                   Reconnect
@@ -435,7 +413,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   type="button"
                   disabled={driveBusy}
                   onClick={() => setConfirmDisconnect(true)}
-                  className="min-h-[42px] px-3.5 rounded-xl bg-[#D95D1A]/10 text-[#9B3E0E] dark:text-[#FFB48C] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  className="min-h-[42px] px-3.5 rounded-xl bg-[#E05A16]/10 text-[#9B3E0E] dark:text-[#FFB48C] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   <Unlink className="w-3.5 h-3.5" />
                   Disconnect
@@ -446,7 +424,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 type="button"
                 disabled={driveBusy}
                 onClick={() => void onConnectDrive()}
-                className="min-h-[44px] px-5 rounded-xl bg-[#0F5C4C] hover:bg-[#0B463A] text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                className="min-h-[44px] px-5 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
               >
                 {driveBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <HardDrive className="w-4 h-4" />}
                 {driveTokenExpired || linkedEmail ? 'Reconnect Google Drive' : 'Connect Google Drive'}
@@ -456,16 +434,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </div>
 
         {driveError && (
-          <div role="alert" className="rounded-xl bg-[#D95D1A]/10 text-[#9B3E0E] dark:text-[#FFB48C] p-3 text-xs flex items-start gap-2">
+          <div role="alert" className="rounded-xl bg-[#E05A16]/10 text-[#9B3E0E] dark:text-[#FFB48C] p-3 text-xs flex items-start gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
             <span>{driveError}</span>
           </div>
         )}
 
         {confirmDisconnect && (
-          <div className="rounded-2xl border border-[#D95D1A]/40 bg-[#D95D1A]/8 p-4 space-y-3">
-            <p className="text-xs text-[#1A2421] dark:text-[#F4F1EA] leading-relaxed">
-              Disconnect Google Drive from Shopping Hisab? Existing bills and data already saved inside your personal Drive will <strong>not</strong> be deleted. New edits will be stored on this device until you reconnect.
+          <div className="rounded-2xl border border-[#D95D1A]/40 bg-[#E05A16]/8 p-4 space-y-3">
+            <p className="text-xs text-[#111827] dark:text-[#F3F6FA] leading-relaxed">
+              Disconnect Google Drive from ShopMint? Existing bills and data already saved inside your personal Drive will <strong>not</strong> be deleted. New edits will be stored on this device until you reconnect.
             </p>
             <div className="flex gap-2">
               <button
@@ -474,14 +452,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   setConfirmDisconnect(false);
                   await onDisconnectDrive();
                 }}
-                className="min-h-[40px] px-4 rounded-xl bg-[#D95D1A] text-white text-xs font-semibold cursor-pointer"
+                className="min-h-[40px] px-4 rounded-xl bg-[#E05A16] text-white text-xs font-semibold cursor-pointer"
               >
                 Yes, disconnect
               </button>
               <button
                 type="button"
                 onClick={() => setConfirmDisconnect(false)}
-                className="min-h-[40px] px-4 rounded-xl bg-white dark:bg-[#24322E] text-xs font-semibold cursor-pointer"
+                className="min-h-[40px] px-4 rounded-xl bg-white dark:bg-[#1B2430] text-xs font-semibold cursor-pointer"
               >
                 Cancel
               </button>
@@ -489,13 +467,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </div>
         )}
       </section>
-
       {/* Location & Market Settings */}
-      <form onSubmit={handleSaveLocation} className="bg-white dark:bg-[#192320] rounded-3xl p-6 shadow-sm space-y-4">
+      <form onSubmit={handleSaveLocation} className="super-card rounded-3xl p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <MapPin className="w-5 h-5 text-[#0F5C4C] dark:text-[#5FD1B6]" />
-            <h2 className="text-base font-bold text-[#1A2421] dark:text-[#F4F1EA]">
+            <MapPin className="w-5 h-5 text-[#0A5C48] dark:text-[#5FD1B6]" />
+            <h2 className="text-base font-bold text-[#111827] dark:text-[#F3F6FA]">
               Location &amp; local market
             </h2>
             {geoPerm === 'granted' && <StatusBadge tone="completed" label="Location allowed" />}
@@ -507,24 +484,24 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             type="button"
             disabled={gpsBusy}
             onClick={() => void handleDetectLocation()}
-            className="min-h-[38px] px-3.5 rounded-xl bg-[#FAF6F0] dark:bg-[#24322E] text-xs font-semibold text-[#0F5C4C] dark:text-[#5FD1B6] inline-flex items-center gap-1.5 self-start sm:self-auto cursor-pointer disabled:opacity-50"
+            className="min-h-[38px] px-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#1B2430] text-xs font-semibold text-[#0A5C48] dark:text-[#5FD1B6] inline-flex items-center gap-1.5 self-start sm:self-auto cursor-pointer disabled:opacity-50"
           >
             {gpsBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Crosshair className="w-3.5 h-3.5" />}
             {geoPerm === 'denied' ? 'Retry location permission' : 'Use current area (optional)'}
           </button>
         </div>
 
-        <p className="text-xs text-[#5C6B66] dark:text-[#A3B3AE]">
+        <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5]">
           Used to tailor Google Shopping links, regional price comparisons, and your saved local shop quotes.
         </p>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
-            <label className="block text-xs font-semibold text-[#5C6B66] mb-1">State / UT</label>
+            <label className="block text-xs font-semibold text-[#5B6472] dark:text-[#9CA7B5] mb-1">State / UT</label>
             <select
               value={stateName}
               onChange={(e) => setStateName(e.target.value)}
-              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-sm text-[#1A2421] dark:text-[#F4F1EA]"
+              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-sm text-[#111827] dark:text-[#F3F6FA]"
             >
               <option value="">Select state</option>
               {INDIAN_STATES.map((st) => (
@@ -535,17 +512,17 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </select>
           </div>
           <div>
-            <label className="block text-xs font-semibold text-[#5C6B66] mb-1">District / City</label>
+            <label className="block text-xs font-semibold text-[#5B6472] dark:text-[#9CA7B5] mb-1">District / City</label>
             <input
               type="text"
               value={district}
               onChange={(e) => setDistrict(e.target.value)}
               placeholder="e.g. Bengaluru Urban / Pune"
-              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-sm text-[#1A2421] dark:text-[#F4F1EA]"
+              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-sm text-[#111827] dark:text-[#F3F6FA]"
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-[#5C6B66] mb-1">
+            <label className="block text-xs font-semibold text-[#5B6472] dark:text-[#9CA7B5] mb-1">
               Locality or nearest market <span className="text-[#E05A16]">*</span>
             </label>
             <input
@@ -553,11 +530,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               value={locality}
               onChange={(e) => setLocality(e.target.value)}
               placeholder="e.g. Indiranagar / Kothrud"
-              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-sm text-[#1A2421] dark:text-[#F4F1EA]"
+              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-sm text-[#111827] dark:text-[#F3F6FA]"
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-[#5C6B66] mb-1">
+            <label className="block text-xs font-semibold text-[#5B6472] dark:text-[#9CA7B5] mb-1">
               PIN code (6 digits) <span className="text-[#E05A16]">*</span>
             </label>
             <div className="relative">
@@ -568,21 +545,21 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 value={postalCode}
                 onChange={(e) => handlePinChange(e.target.value)}
                 placeholder="e.g. 560038"
-                className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-sm tabular-nums text-[#1A2421] dark:text-[#F4F1EA]"
+                className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-sm tabular-nums text-[#111827] dark:text-[#F3F6FA]"
               />
               {pinBusy && (
-                <Loader2 className="w-4 h-4 animate-spin text-[#0F5C4C] absolute right-3 top-1/2 -translate-y-1/2" />
+                <Loader2 className="w-4 h-4 animate-spin text-[#0A5C48] absolute right-3 top-1/2 -translate-y-1/2" />
               )}
             </div>
           </div>
           <div className="sm:col-span-2">
-            <label className="block text-xs font-semibold text-[#5C6B66] mb-1">Preferred nearby market / supermarket</label>
+            <label className="block text-xs font-semibold text-[#5B6472] dark:text-[#9CA7B5] mb-1">Preferred nearby market / supermarket</label>
             <input
               type="text"
               value={preferredMarket}
               onChange={(e) => setPreferredMarket(e.target.value)}
               placeholder="e.g. DMart Ready, Reliance Smart, Local Subzi Mandi"
-              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-sm text-[#1A2421] dark:text-[#F4F1EA]"
+              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-sm text-[#111827] dark:text-[#F3F6FA]"
             />
           </div>
         </div>
@@ -598,7 +575,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           <button
             type="submit"
             disabled={savingLoc}
-            className="min-h-[44px] px-5 rounded-xl bg-[#0F5C4C] hover:bg-[#0B463A] text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+            className="min-h-[44px] px-5 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
           >
             {savingLoc ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
             Save location
@@ -613,91 +590,91 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       </form>
 
       {/* Preferences Form */}
-      <form onSubmit={handleSave} className="bg-white dark:bg-[#192320] rounded-3xl p-6 shadow-sm space-y-4">
-        <h2 className="text-base font-bold text-[#1A2421] dark:text-[#F4F1EA]">
+      <form onSubmit={handleSave} className="super-card rounded-3xl p-6 space-y-4">
+        <h2 className="text-base font-bold text-[#111827] dark:text-[#F3F6FA]">
           Household preferences
         </h2>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
-            <label className="block text-xs font-semibold text-[#5C6B66] mb-1">Display name</label>
+            <label className="block text-xs font-semibold text-[#5B6472] dark:text-[#9CA7B5] mb-1">Display name</label>
             <input
               type="text"
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
-              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-sm text-[#1A2421] dark:text-[#F4F1EA]"
+              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-sm text-[#111827] dark:text-[#F3F6FA]"
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-[#5C6B66] mb-1">Monthly budget (₹)</label>
+            <label className="block text-xs font-semibold text-[#5B6472] dark:text-[#9CA7B5] mb-1">Monthly budget (₹)</label>
             <input
               type="number"
               min="0"
               step="100"
               value={monthlyBudget}
               onChange={(e) => setMonthlyBudget(e.target.value)}
-              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-sm tabular-nums text-[#1A2421] dark:text-[#F4F1EA]"
+              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-sm tabular-nums text-[#111827] dark:text-[#F3F6FA]"
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-[#5C6B66] mb-1">Default shop <span className="font-normal">(Optional)</span></label>
+            <label className="block text-xs font-semibold text-[#5B6472] dark:text-[#9CA7B5] mb-1">Default shop <span className="font-normal">(Optional)</span></label>
             <input
               type="text"
               value={defaultShop}
               onChange={(e) => setDefaultShop(e.target.value)}
               placeholder="e.g. Local Kirana / DMart"
-              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-sm text-[#1A2421] dark:text-[#F4F1EA]"
+              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-sm text-[#111827] dark:text-[#F3F6FA]"
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-[#5C6B66] mb-1">Phone number <span className="font-normal">(Optional)</span></label>
+            <label className="block text-xs font-semibold text-[#5B6472] dark:text-[#9CA7B5] mb-1">Phone number <span className="font-normal">(Optional)</span></label>
             <input
               type="tel"
               inputMode="tel"
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
               placeholder="10-digit mobile number"
-              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-sm tabular-nums text-[#1A2421] dark:text-[#F4F1EA]"
+              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-sm tabular-nums text-[#111827] dark:text-[#F3F6FA]"
             />
           </div>
           <div className="sm:col-span-2">
-            <label className="block text-xs font-semibold text-[#5C6B66] mb-1">Additional profile note <span className="font-normal">(Optional)</span></label>
+            <label className="block text-xs font-semibold text-[#5B6472] dark:text-[#9CA7B5] mb-1">Additional profile note <span className="font-normal">(Optional)</span></label>
             <input
               type="text"
               value={profileNote}
               onChange={(e) => setProfileNote(e.target.value)}
               placeholder="e.g. Family of 4, monthly bulk shopper"
-              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-sm text-[#1A2421] dark:text-[#F4F1EA]"
+              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-sm text-[#111827] dark:text-[#F3F6FA]"
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-[#5C6B66] mb-1">Unit preference</label>
+            <label className="block text-xs font-semibold text-[#5B6472] dark:text-[#9CA7B5] mb-1">Unit preference</label>
             <select
               value={preferredUnits}
               onChange={(e) => setPreferredUnits(e.target.value as 'metric' | 'household')}
-              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-sm text-[#1A2421] dark:text-[#F4F1EA]"
+              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-sm text-[#111827] dark:text-[#F3F6FA]"
             >
               <option value="metric">Metric (kg, g, litre, ml)</option>
               <option value="household">Household (packet, dozen, bundle)</option>
             </select>
           </div>
           <div>
-            <label className="block text-xs font-semibold text-[#5C6B66] mb-1">Language</label>
+            <label className="block text-xs font-semibold text-[#5B6472] dark:text-[#9CA7B5] mb-1">Language</label>
             <select
               value={language}
               onChange={(e) => setLanguage(e.target.value as 'en' | 'hi-en')}
-              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-sm text-[#1A2421] dark:text-[#F4F1EA]"
+              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-sm text-[#111827] dark:text-[#F3F6FA]"
             >
               <option value="en">English</option>
               <option value="hi-en">English + Hinglish item hints</option>
             </select>
           </div>
           <div>
-            <label className="block text-xs font-semibold text-[#5C6B66] mb-1">Theme</label>
+            <label className="block text-xs font-semibold text-[#5B6472] dark:text-[#9CA7B5] mb-1">Theme</label>
             <select
               value={theme}
               onChange={(e) => setTheme(e.target.value as ThemePreference)}
-              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-sm text-[#1A2421] dark:text-[#F4F1EA]"
+              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-sm text-[#111827] dark:text-[#F3F6FA]"
             >
               <option value="light">Light (warm cream)</option>
               <option value="dark">Dark</option>
@@ -710,7 +687,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           <button
             type="submit"
             disabled={saving}
-            className="min-h-[46px] px-6 rounded-xl bg-[#0F5C4C] hover:bg-[#0B463A] text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
+            className="min-h-[46px] px-6 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
           >
             {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
             Save preferences
@@ -724,41 +701,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </div>
       </form>
 
-      {/* Data export */}
-      <div className="bg-white dark:bg-[#192320] rounded-3xl p-6 shadow-sm space-y-3">
-        <h2 className="text-base font-bold">Export your shopping data</h2>
-        <p className="text-xs text-[#5C6B66]">
-          Download all {completedSessions.length} completed trips and purchased items anytime.
-        </p>
-        <div className="flex flex-wrap gap-3">
-          <button
-            type="button"
-            disabled={exporting || completedSessions.length === 0}
-            onClick={() => void handleExportAll('csv')}
-            className="min-h-[44px] px-4 rounded-xl bg-[#FAF6F0] dark:bg-[#24322E] text-sm font-semibold inline-flex items-center gap-2 disabled:opacity-50 cursor-pointer"
-          >
-            <Download className="w-4 h-4" />
-            Export CSV
-          </button>
-          <button
-            type="button"
-            disabled={exporting || completedSessions.length === 0}
-            onClick={() => void handleExportAll('pdf')}
-            className="min-h-[44px] px-4 rounded-xl bg-[#FAF6F0] dark:bg-[#24322E] text-sm font-semibold inline-flex items-center gap-2 disabled:opacity-50 cursor-pointer"
-          >
-            <Download className="w-4 h-4" />
-            Export PDF
-          </button>
-        </div>
-      </div>
-
       {/* Privacy & Sign out */}
-      <div className="bg-white dark:bg-[#192320] rounded-3xl p-6 shadow-sm space-y-4">
+      <div className="super-card rounded-3xl p-6 space-y-4">
         <div className="flex items-start gap-3">
-          <ShieldCheck className="w-5 h-5 text-[#0F5C4C] dark:text-[#5FD1B6] shrink-0 mt-0.5" />
+          <ShieldCheck className="w-5 h-5 text-[#0A5C48] dark:text-[#5FD1B6] shrink-0 mt-0.5" />
           <div>
             <h2 className="text-sm font-bold">Privacy policy &amp; account isolation</h2>
-            <p className="text-xs text-[#5C6B66] mt-1 leading-relaxed">
+            <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] mt-1 leading-relaxed">
               Every list, shopping trip, bill, local quote, and price history entry belongs strictly to you inside your device and your private Google Drive (`drive.file` access only). No shared quota limits apply.
             </p>
             {onOpenLegal && (
@@ -766,14 +715,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onOpenLegal('privacy')}
-                  className="font-semibold text-[#0F5C4C] dark:text-[#5FD1B6] underline cursor-pointer"
+                  className="font-semibold text-[#0A5C48] dark:text-[#5FD1B6] underline cursor-pointer"
                 >
                   Read Privacy Policy
                 </button>
                 <button
                   type="button"
                   onClick={() => onOpenLegal('terms')}
-                  className="font-semibold text-[#0F5C4C] dark:text-[#5FD1B6] underline cursor-pointer"
+                  className="font-semibold text-[#0A5C48] dark:text-[#5FD1B6] underline cursor-pointer"
                 >
                   Terms of Use
                 </button>
@@ -782,6 +731,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </div>
         </div>
         <div className="flex flex-wrap gap-2.5">
+          {onReplayCoachTips && (
+            <button
+              type="button"
+              onClick={onReplayCoachTips}
+              className="min-h-[46px] px-5 rounded-xl bg-[#0A5C48]/10 hover:bg-[#0A5C48]/18 dark:bg-[#5FD1B6]/12 dark:hover:bg-[#5FD1B6]/20 border border-[#0A5C48]/20 dark:border-[#5FD1B6]/25 text-[#0A5C48] dark:text-[#5FD1B6] text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
+            >
+              <Lightbulb className="w-4 h-4" />
+              Replay quick tips
+            </button>
+          )}
           {!isGuestMode && onSwitchAccount && (
             <button
               type="button"

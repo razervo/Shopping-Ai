@@ -12,18 +12,22 @@ import {
   Cell,
   Legend,
 } from 'recharts';
-import { Download, FileSpreadsheet } from 'lucide-react';
-import type { ActualPurchase, ShoppingSession } from '../types';
+import { Download, Share2 } from 'lucide-react';
+import type { ActualPurchase, ShoppingSession, WhatsAppContact } from '../types';
 import { formatDateShort, formatINR } from '../lib/units';
-import { exportTripsCSV, exportTripsPDF } from '../lib/exports';
+import { ShareListSheet } from './ShareListSheet';
 
 interface ReportsViewProps {
   completedSessions: ShoppingSession[];
   onLoadPurchases: (sessionId: string) => Promise<ActualPurchase[]>;
   onLogExport: (kind: 'export_csv' | 'export_pdf', summary: string) => Promise<void>;
+  whatsappContacts?: WhatsAppContact[];
+  onAddWhatsAppContact?: (input: { name: string; phone: string }) => void;
+  onDeleteWhatsAppContact?: (id: string) => void;
+  onNotify?: (msg: string) => void;
 }
 
-const CHART_COLORS = ['#0F5C4C', '#D95D1A', '#2D8A74', '#E59A3D', '#5C6B66', '#8B5A2B'];
+const CHART_COLORS = ['#0A5C48', '#E05A16', '#119675', '#F2A93B', '#5B6472', '#8B5A2B'];
 
 type DateRange = 'all' | 'month' | '30d' | '90d';
 
@@ -31,10 +35,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   completedSessions,
   onLoadPurchases,
   onLogExport,
+  whatsappContacts = [],
+  onAddWhatsAppContact,
+  onDeleteWhatsAppContact,
+  onNotify,
 }) => {
   const [range, setRange] = useState<DateRange>('all');
   const [allPurchases, setAllPurchases] = useState<Record<string, ActualPurchase[]>>({});
   const [loadingDetails, setLoadingDetails] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
 
   const filteredSessions = useMemo(() => {
     const now = Date.now();
@@ -131,31 +140,29 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       .slice(0, 8);
   }, [loadedPurchasesList]);
 
-  const handleExport = async (type: 'csv' | 'pdf') => {
-    const data = await loadMissingPurchases();
-    if (type === 'csv') {
-      exportTripsCSV(filteredSessions, data, `shopping-hisab-${range}.csv`);
-      await onLogExport('export_csv', `Exported ${range} report CSV`);
-    } else {
-      exportTripsPDF(`Expense Report (${range})`, filteredSessions, data, `shopping-hisab-${range}.pdf`);
-      await onLogExport('export_pdf', `Exported ${range} report PDF`);
-    }
-  };
+  const rangeLabel =
+    range === 'month'
+      ? 'This Month Report'
+      : range === '30d'
+      ? 'Last 30 Days Report'
+      : range === '90d'
+      ? 'Last 90 Days Report'
+      : 'All Time Expense Report';
 
   return (
-    <div className="space-y-6 pb-20 lg:pb-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div className="space-y-6 pb-20 lg:pb-8 sm-fade-up">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-extrabold text-[#1A2421] dark:text-[#F4F1EA]">
-            Reports & Insights
+          <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-[#111827] dark:text-[#F3F6FA]">
+            Reports &amp; Insights
           </h1>
-          <p className="text-xs text-[#5C6B66] dark:text-[#A3B3AE] mt-0.5">
+          <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] mt-0.5">
             Track monthly grocery spend, savings, and category breakdowns in ₹
           </p>
         </div>
 
-        <div className="flex flex-wrap gap-2">
-          <div className="bg-white dark:bg-[#192320] p-1 rounded-xl shadow-sm inline-flex">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="super-card p-1 rounded-xl inline-flex overflow-x-auto no-scrollbar">
             {([
               ['month', 'This month'],
               ['30d', '30 days'],
@@ -166,110 +173,118 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 key={id}
                 type="button"
                 onClick={() => setRange(id)}
-                className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
-                  range === id ? 'bg-[#0F5C4C] text-white' : 'text-[#5C6B66] dark:text-[#A3B3AE]'
+                className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                  range === id
+                    ? 'bg-[#0A5C48] text-white'
+                    : 'text-[#5B6472] dark:text-[#9CA7B5] hover:text-[#111827] dark:hover:text-white'
                 }`}
               >
                 {label}
               </button>
             ))}
           </div>
+
           {filteredSessions.length > 0 && (
-            <>
-              <button
-                type="button"
-                onClick={() => void handleExport('csv')}
-                className="min-h-[40px] px-3.5 rounded-xl bg-white dark:bg-[#192320] text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm cursor-pointer"
-              >
-                <FileSpreadsheet className="w-3.5 h-3.5 text-[#0F5C4C]" />
-                CSV
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleExport('pdf')}
-                className="min-h-[40px] px-3.5 rounded-xl bg-[#0F5C4C] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                PDF
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={() => setShareOpen(true)}
+              className="min-h-[44px] px-4 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors shrink-0"
+            >
+              <Share2 className="w-3.5 h-3.5 shrink-0" />
+              <span>Share &amp; Download</span>
+              <Download className="w-3.5 h-3.5 shrink-0" />
+            </button>
           )}
         </div>
       </div>
 
       {/* KPI Row */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white dark:bg-[#192320] rounded-3xl p-5 shadow-sm">
-          <p className="text-xs text-[#5C6B66]">Total expenditure</p>
-          <p className="text-2xl font-extrabold tabular-nums mt-1">{formatINR(totalSpend)}</p>
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 items-stretch">
+        <div className="super-card rounded-3xl p-5 flex flex-col justify-between">
+          <p className="text-xs font-semibold text-[#5B6472] dark:text-[#9CA7B5]">Total expenditure</p>
+          <p className="text-2xl font-extrabold tabular-nums text-[#111827] dark:text-[#F3F6FA] mt-1">
+            {formatINR(totalSpend)}
+          </p>
         </div>
-        <div className="bg-white dark:bg-[#192320] rounded-3xl p-5 shadow-sm">
-          <p className="text-xs text-[#5C6B66]">Average trip cost</p>
-          <p className="text-2xl font-extrabold tabular-nums mt-1">{formatINR(avgTrip)}</p>
+        <div className="super-card rounded-3xl p-5 flex flex-col justify-between">
+          <p className="text-xs font-semibold text-[#5B6472] dark:text-[#9CA7B5]">Average trip cost</p>
+          <p className="text-2xl font-extrabold tabular-nums text-[#111827] dark:text-[#F3F6FA] mt-1">
+            {formatINR(avgTrip)}
+          </p>
         </div>
-        <div className="bg-white dark:bg-[#192320] rounded-3xl p-5 shadow-sm">
-          <p className="text-xs text-[#5C6B66]">{totalVariance >= 0 ? 'Net savings' : 'Overspending'}</p>
-          <p className={`text-2xl font-extrabold tabular-nums mt-1 ${totalVariance >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-[#B94B12] dark:text-[#FFB48C]'}`}>
+        <div className="super-card rounded-3xl p-5 flex flex-col justify-between">
+          <p className="text-xs font-semibold text-[#5B6472] dark:text-[#9CA7B5]">
+            {totalVariance >= 0 ? 'Net savings' : 'Overspending'}
+          </p>
+          <p className={`text-2xl font-extrabold tabular-nums mt-1 ${totalVariance >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-[#C24A0E] dark:text-[#FFB48C]'}`}>
             {formatINR(Math.abs(totalVariance))}
           </p>
         </div>
-        <div className="bg-white dark:bg-[#192320] rounded-3xl p-5 shadow-sm">
-          <p className="text-xs text-[#5C6B66]">Completed trips</p>
-          <p className="text-2xl font-extrabold tabular-nums mt-1">{filteredSessions.length}</p>
+        <div className="super-card rounded-3xl p-5 flex flex-col justify-between">
+          <p className="text-xs font-semibold text-[#5B6472] dark:text-[#9CA7B5]">Completed trips</p>
+          <p className="text-2xl font-extrabold tabular-nums text-[#111827] dark:text-[#F3F6FA] mt-1">
+            {filteredSessions.length}
+          </p>
         </div>
       </div>
 
       {filteredSessions.length === 0 ? (
-        <div className="bg-white dark:bg-[#192320] rounded-3xl p-10 shadow-sm text-center">
-          <p className="text-sm font-semibold">No data for this date range</p>
-          <p className="text-xs text-[#5C6B66] mt-1">
+        <div className="super-card rounded-3xl p-10 text-center">
+          <p className="text-sm font-bold text-[#111827] dark:text-[#F3F6FA]">No data for this date range</p>
+          <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] mt-1">
             Complete a grocery trip to see charts, category spending, and exportable reports.
           </p>
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-stretch">
             {/* Estimated vs Actual */}
-            <div className="bg-white dark:bg-[#192320] rounded-3xl p-6 shadow-sm">
-              <h2 className="text-sm font-bold mb-4">Estimated vs actual spend (recent trips)</h2>
+            <div className="super-card rounded-3xl p-6 flex flex-col">
+              <h2 className="text-sm font-bold text-[#111827] dark:text-[#F3F6FA] mb-4">
+                Estimated vs actual spend
+              </h2>
               <div className="h-64">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={tripComparisonData}>
-                    <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.15} />
+                    <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.14} />
                     <XAxis dataKey="name" tick={{ fontSize: 11 }} />
                     <YAxis tick={{ fontSize: 11 }} />
                     <Tooltip formatter={(val) => formatINR(Number(val))} />
                     <Legend wrapperStyle={{ fontSize: 12 }} />
                     <Bar dataKey="estimated" name="Estimated" fill="#94B5AC" radius={[6, 6, 0, 0]} />
-                    <Bar dataKey="actual" name="Actual" fill="#0F5C4C" radius={[6, 6, 0, 0]} />
+                    <Bar dataKey="actual" name="Actual" fill="#0A5C48" radius={[6, 6, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
             </div>
 
             {/* Monthly spending */}
-            <div className="bg-white dark:bg-[#192320] rounded-3xl p-6 shadow-sm">
-              <h2 className="text-sm font-bold mb-4">Monthly grocery expenditure</h2>
+            <div className="super-card rounded-3xl p-6 flex flex-col">
+              <h2 className="text-sm font-bold text-[#111827] dark:text-[#F3F6FA] mb-4">
+                Monthly grocery expenditure
+              </h2>
               <div className="h-64">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={monthlyData}>
-                    <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.15} />
+                    <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.14} />
                     <XAxis dataKey="label" tick={{ fontSize: 11 }} />
                     <YAxis tick={{ fontSize: 11 }} />
                     <Tooltip formatter={(val) => formatINR(Number(val))} />
-                    <Bar dataKey="actual" name="Actual spend" fill="#D95D1A" radius={[6, 6, 0, 0]} />
+                    <Bar dataKey="actual" name="Actual spend" fill="#E05A16" radius={[6, 6, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
             </div>
           </div>
 
-          {/* Category breakdown + Frequent items (load on user click to stay quota-efficient) */}
-          <div className="bg-white dark:bg-[#192320] rounded-3xl p-6 shadow-sm space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+          {/* Category breakdown + Frequent items */}
+          <div className="super-card rounded-3xl p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#111827]/7 dark:border-white/8">
               <div>
-                <h2 className="text-sm font-bold">Category breakdown & top items</h2>
-                <p className="text-xs text-[#5C6B66]">
+                <h2 className="text-sm font-bold text-[#111827] dark:text-[#F3F6FA]">
+                  Category breakdown &amp; top items
+                </h2>
+                <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] mt-0.5 tabular-nums">
                   Analyzes line-item snapshots across {filteredSessions.length} trip{filteredSessions.length === 1 ? '' : 's'}
                 </p>
               </div>
@@ -277,7 +292,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 type="button"
                 onClick={() => void loadMissingPurchases()}
                 disabled={loadingDetails}
-                className="min-h-[40px] px-4 rounded-xl bg-[#FAF6F0] dark:bg-[#24322E] text-xs font-semibold text-[#0F5C4C] dark:text-[#5FD1B6] cursor-pointer"
+                className="min-h-[42px] px-4 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-xs font-semibold text-[#0A5C48] dark:text-[#5FD1B6] cursor-pointer disabled:opacity-50 whitespace-nowrap transition-colors"
               >
                 {loadingDetails
                   ? 'Loading…'
@@ -288,7 +303,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             </div>
 
             {loadedPurchasesList.length > 0 && (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 pt-2">
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
                 <div className="h-64">
                   <ResponsiveContainer width="100%" height="100%">
                     <PieChart>
@@ -311,15 +326,21 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 </div>
 
                 <div>
-                  <h3 className="text-xs font-semibold text-[#5C6B66] mb-3">Frequently purchased items</h3>
-                  <div className="divide-y divide-[#1A2421]/6 dark:divide-white/8">
+                  <h3 className="text-xs font-semibold text-[#5B6472] dark:text-[#9CA7B5] mb-2">
+                    Frequently purchased items
+                  </h3>
+                  <div className="divide-y divide-[#111827]/7 dark:divide-white/8">
                     {frequentItems.map((fi) => (
-                      <div key={fi.name} className="py-2.5 flex items-center justify-between text-sm">
-                        <span>
+                      <div key={fi.name} className="py-2.5 flex items-center justify-between gap-3 text-sm">
+                        <span className="min-w-0 truncate text-[#111827] dark:text-[#F3F6FA]">
                           {fi.name}{' '}
-                          <span className="text-xs text-[#5C6B66]">({fi.count}x)</span>
+                          <span className="text-xs text-[#5B6472] dark:text-[#9CA7B5] tabular-nums">
+                            · {fi.count}x
+                          </span>
                         </span>
-                        <span className="font-bold tabular-nums">{formatINR(fi.totalSpent)}</span>
+                        <span className="font-bold tabular-nums text-[#111827] dark:text-[#F3F6FA] shrink-0">
+                          {formatINR(fi.totalSpent)}
+                        </span>
                       </div>
                     ))}
                   </div>
@@ -329,6 +350,24 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </div>
         </>
       )}
+
+      <ShareListSheet
+        open={shareOpen}
+        onClose={() => setShareOpen(false)}
+        title={rangeLabel}
+        mode="trips_report"
+        tripsReport={{
+          title: rangeLabel,
+          sessions: filteredSessions,
+          purchasesBySession: allPurchases,
+        }}
+        contacts={whatsappContacts}
+        onAddContact={onAddWhatsAppContact}
+        onDeleteContact={onDeleteWhatsAppContact}
+        onLoadPurchases={onLoadPurchases}
+        onLogExport={onLogExport}
+        onCopied={onNotify}
+      />
     </div>
   );
 };

@@ -8,13 +8,15 @@ import {
   type ItemStatus,
   type LocalQuote,
   type NavTab,
+  type PantryQueueItem,
   type PriceHistoryEntry,
   type ShoppingItem,
   type ShoppingList,
   type ShoppingSession,
   type UserProfile,
+  type WhatsAppContact,
 } from './types';
-import { auth, googleProvider, hasFirestoreBackend, testConnection } from './lib/firebase';
+import { auth, googleProvider, hasFirestoreBackend, probeLegacyFirestoreUser } from './lib/firebase';
 import {
   type DeletedTripSnapshot,
   fetchBills,
@@ -71,6 +73,7 @@ import { BillCrossCheckSheet } from './components/BillCrossCheckSheet';
 import { DeleteTripModal } from './components/DeleteTripModal';
 import { PrivacyTermsModal } from './components/PrivacyTermsModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { BrandLogo, BrandWordmark } from './components/BrandLogo';
 import { validateSavedBillMath } from './lib/billMath';
 import {
   buildBillCrossCheck,
@@ -100,6 +103,8 @@ export default function App() {
   const [priceHistory, setPriceHistory] = useState<PriceHistoryEntry[]>([]);
   const [localQuotes, setLocalQuotes] = useState<LocalQuote[]>([]);
   const [estimateVersions, setEstimateVersions] = useState<EstimateVersion[]>([]);
+  const [pantryQueue, setPantryQueue] = useState<PantryQueueItem[]>([]);
+  const [whatsappContacts, setWhatsappContacts] = useState<WhatsAppContact[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState<string>('');
 
   const [driveConnected, setDriveConnected] = useState(false);
@@ -129,6 +134,15 @@ export default function App() {
   const [recentlyDeletedTrips, setRecentlyDeletedTrips] = useState<DeletedTripSnapshot[]>([]);
   const [undoDeleteSnapshot, setUndoDeleteSnapshot] = useState<DeletedTripSnapshot | null>(null);
   const [authSwitching, setAuthSwitching] = useState(false);
+  const COACH_TIPS_KEY = 'bachatbasket_coach_tips_done';
+  const [coachTipStep, setCoachTipStep] = useState<number | null>(() => {
+    try {
+      if (typeof window === 'undefined') return null;
+      return window.localStorage.getItem('bachatbasket_coach_tips_done') === '1' ? null : 1;
+    } catch {
+      return null;
+    }
+  });
 
   const activeUidRef = useRef<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -144,6 +158,8 @@ export default function App() {
     priceHistory: [] as PriceHistoryEntry[],
     localQuotes: [] as LocalQuote[],
     estimateVersions: [] as EstimateVersion[],
+    pantryQueue: [] as PantryQueueItem[],
+    whatsappContacts: [] as WhatsAppContact[],
   });
 
   stateRef.current = {
@@ -155,6 +171,8 @@ export default function App() {
     priceHistory,
     localQuotes,
     estimateVersions,
+    pantryQueue,
+    whatsappContacts,
   };
 
   const activeUid = user?.uid || (isGuestMode ? GUEST_USER_UID : null);
@@ -197,6 +215,8 @@ export default function App() {
     setPriceHistory([]);
     setLocalQuotes([]);
     setEstimateVersions([]);
+    setPantryQueue([]);
+    setWhatsappContacts([]);
     setSelectedSessionId('');
     setHistorySelectedSession(null);
     setEditingBill(null);
@@ -220,9 +240,8 @@ export default function App() {
     }
   }, [scannerOpen, crossCheckBill, crossCheckQueue]);
 
-  // Boot connectivity check
+  // Online/offline network listener (primary persistence is IndexedDB + Google Drive)
   useEffect(() => {
-    void testConnection();
     const onOnline = () => setIsOnline(true);
     const onOffline = () => setIsOnline(false);
     window.addEventListener('online', onOnline);
@@ -300,6 +319,8 @@ export default function App() {
           localQuotes: stateRef.current.localQuotes,
           estimateVersions: stateRef.current.estimateVersions,
           purchasesBySession: purchasesBySessionRef.current,
+          pantryQueue: stateRef.current.pantryQueue,
+          whatsappContacts: stateRef.current.whatsappContacts,
         });
 
       setDriveSyncBusy(true);
@@ -356,6 +377,8 @@ export default function App() {
       localQuotes?: LocalQuote[];
       estimateVersions?: EstimateVersion[];
       purchasesBySession?: Record<string, ActualPurchase[]>;
+      pantryQueue?: PantryQueueItem[];
+      whatsappContacts?: WhatsAppContact[];
     }) => {
       const uid = activeUidRef.current;
       const cur = stateRef.current;
@@ -368,6 +391,10 @@ export default function App() {
       const nextLocalQuotes = patch.localQuotes !== undefined ? patch.localQuotes : cur.localQuotes;
       const nextEstimateVersions =
         patch.estimateVersions !== undefined ? patch.estimateVersions : cur.estimateVersions;
+      const nextPantryQueue =
+        patch.pantryQueue !== undefined ? patch.pantryQueue : cur.pantryQueue;
+      const nextWhatsappContacts =
+        patch.whatsappContacts !== undefined ? patch.whatsappContacts : cur.whatsappContacts;
       if (patch.purchasesBySession !== undefined) {
         purchasesBySessionRef.current = patch.purchasesBySession;
       }
@@ -380,6 +407,8 @@ export default function App() {
         priceHistory: nextPriceHistory,
         localQuotes: nextLocalQuotes,
         estimateVersions: nextEstimateVersions,
+        pantryQueue: nextPantryQueue,
+        whatsappContacts: nextWhatsappContacts,
       };
 
       if (patch.profile !== undefined) setProfile(nextProfile);
@@ -390,6 +419,8 @@ export default function App() {
       if (patch.priceHistory !== undefined) setPriceHistory(nextPriceHistory);
       if (patch.localQuotes !== undefined) setLocalQuotes(nextLocalQuotes);
       if (patch.estimateVersions !== undefined) setEstimateVersions(nextEstimateVersions);
+      if (patch.pantryQueue !== undefined) setPantryQueue(nextPantryQueue);
+      if (patch.whatsappContacts !== undefined) setWhatsappContacts(nextWhatsappContacts);
 
       if (!uid) return;
       const snapshot = buildWorkspaceSnapshot({
@@ -404,6 +435,8 @@ export default function App() {
         localQuotes: nextLocalQuotes,
         estimateVersions: nextEstimateVersions,
         purchasesBySession: purchasesBySessionRef.current,
+        pantryQueue: nextPantryQueue,
+        whatsappContacts: nextWhatsappContacts,
       });
 
       const needsDrive = uid !== GUEST_USER_UID;
@@ -472,6 +505,8 @@ export default function App() {
       priceHistory: snap.priceHistory || [],
       localQuotes: snap.localQuotes || [],
       estimateVersions: snap.estimateVersions || [],
+      pantryQueue: snap.pantryQueue || [],
+      whatsappContacts: snap.whatsappContacts || [],
     };
     setProfile(snap.profile || null);
     setLists(snap.lists || []);
@@ -481,6 +516,8 @@ export default function App() {
     setPriceHistory(snap.priceHistory || []);
     setLocalQuotes(snap.localQuotes || []);
     setEstimateVersions(snap.estimateVersions || []);
+    setPantryQueue(snap.pantryQueue || []);
+    setWhatsappContacts(snap.whatsappContacts || []);
   }, []);
 
   // Load workspace: IndexedDB instant boot -> merge User's Google Drive JSON -> one-time legacy Firestore check only if empty
@@ -567,8 +604,11 @@ export default function App() {
         // Merge local IndexedDB + Google Drive snapshot
         let merged = mergeWorkspaceSnapshots(currentSnap, driveSnap);
 
-        // 2. One-time optional import from legacy Firestore ONLY when both IDB & Drive have no data yet
+        // 2. One-time optional import from legacy Firestore ONLY when both IDB & Drive have no data yet.
+        // Probe with a single HTTPS REST request first so we never open a Firestore SDK streaming
+        // channel (which logs `[code=unavailable]` errors when unreachable behind mobile proxies/iframes).
         const legacyFlagKey = `hisab_legacy_checked_${requestUid}`;
+        const hasLegacyFlagKey = `hisab_has_legacy_${requestUid}`;
         const alreadyCheckedLegacy =
           typeof localStorage !== 'undefined' && localStorage.getItem(legacyFlagKey) === '1';
 
@@ -580,58 +620,68 @@ export default function App() {
           !alreadyCheckedLegacy
         ) {
           try {
-            const [legacyProfDoc, legacyLists] = await Promise.all([
-              fetchLegacyUserProfile(requestUid),
-              fetchLists(requestUid),
-            ]);
+            const idToken = await u.getIdToken();
+            const probeStatus = await probeLegacyFirestoreUser(requestUid, idToken);
             if (activeUidRef.current !== requestUid) return;
 
-            if (legacyProfDoc || legacyLists.length > 0) {
-              const [
-                legacyItems,
-                legacySessions,
-                legacyBills,
-                legacyPriceHistory,
-                legacyLocalQuotes,
-                legacyEstimateVersions,
-              ] = await Promise.all([
-                fetchItems(requestUid),
-                fetchSessions(requestUid),
-                fetchBills(requestUid),
-                fetchPriceHistory(requestUid),
-                fetchLocalQuotes(requestUid),
-                fetchEstimateVersions(requestUid),
+            if (probeStatus === 'exists') {
+              if (typeof localStorage !== 'undefined') {
+                localStorage.setItem(hasLegacyFlagKey, '1');
+              }
+              const [legacyProfDoc, legacyLists] = await Promise.all([
+                fetchLegacyUserProfile(requestUid),
+                fetchLists(requestUid),
               ]);
               if (activeUidRef.current !== requestUid) return;
 
-              const legacyProf: UserProfile = legacyProfDoc || {
-                ownerId: u.uid,
-                displayName: u.displayName || u.email?.split('@')[0] || 'Household',
-                email: u.email || '',
-                photoURL: u.photoURL || '',
-                currency: 'INR',
-                preferredUnits: 'metric',
-                language: 'en',
-                theme: 'light',
-                monthlyBudget: 12000,
-                defaultShop: '',
-              };
+              if (legacyProfDoc || legacyLists.length > 0) {
+                const [
+                  legacyItems,
+                  legacySessions,
+                  legacyBills,
+                  legacyPriceHistory,
+                  legacyLocalQuotes,
+                  legacyEstimateVersions,
+                ] = await Promise.all([
+                  fetchItems(requestUid),
+                  fetchSessions(requestUid),
+                  fetchBills(requestUid),
+                  fetchPriceHistory(requestUid),
+                  fetchLocalQuotes(requestUid),
+                  fetchEstimateVersions(requestUid),
+                ]);
+                if (activeUidRef.current !== requestUid) return;
 
-              const legacySnap = buildWorkspaceSnapshot({
-                userEmail: u.email || '',
-                profile: legacyProf,
-                lists: legacyLists,
-                items: legacyItems,
-                sessions: legacySessions,
-                bills: legacyBills,
-                priceHistory: legacyPriceHistory,
-                localQuotes: legacyLocalQuotes,
-                estimateVersions: legacyEstimateVersions,
-                purchasesBySession: {},
-              });
-              merged = mergeWorkspaceSnapshots(merged, legacySnap);
+                const legacyProf: UserProfile = legacyProfDoc || {
+                  ownerId: u.uid,
+                  displayName: u.displayName || u.email?.split('@')[0] || 'Household',
+                  email: u.email || '',
+                  photoURL: u.photoURL || '',
+                  currency: 'INR',
+                  preferredUnits: 'metric',
+                  language: 'en',
+                  theme: 'light',
+                  monthlyBudget: 12000,
+                  defaultShop: '',
+                };
+
+                const legacySnap = buildWorkspaceSnapshot({
+                  userEmail: u.email || '',
+                  profile: legacyProf,
+                  lists: legacyLists,
+                  items: legacyItems,
+                  sessions: legacySessions,
+                  bills: legacyBills,
+                  priceHistory: legacyPriceHistory,
+                  localQuotes: legacyLocalQuotes,
+                  estimateVersions: legacyEstimateVersions,
+                  purchasesBySession: {},
+                });
+                merged = mergeWorkspaceSnapshots(merged, legacySnap);
+              }
             }
             if (
+              probeStatus !== 'unavailable' &&
               typeof localStorage !== 'undefined' &&
               activeUidRef.current === requestUid
             ) {
@@ -734,10 +784,52 @@ export default function App() {
     () => sessions.filter((s) => s.status === 'completed'),
     [sessions],
   );
-  const pendingCount = useMemo(
-    () => items.filter((i) => i.status === 'pending').length,
-    [items],
-  );
+  const pendingCount = useMemo(() => {
+    if (!activeSession) return 0;
+    const activeIds =
+      activeSession.selectedListIds.length > 0 ? new Set(activeSession.selectedListIds) : null;
+    return items.filter(
+      (i) => i.status === 'pending' && (!activeIds || activeIds.has(i.listId)),
+    ).length;
+  }, [activeSession, items]);
+
+  const handleCoachNext = useCallback(() => {
+    setCoachTipStep((prev) => {
+      if (prev === null) return null;
+      if (prev === 1) {
+        setActiveTab('shopping');
+        return 2;
+      }
+      if (prev >= 4) {
+        try {
+          window.localStorage.setItem(COACH_TIPS_KEY, '1');
+        } catch {
+          // ignore storage quota errors
+        }
+        return null;
+      }
+      return prev + 1;
+    });
+  }, []);
+
+  const handleCoachSkip = useCallback(() => {
+    try {
+      window.localStorage.setItem(COACH_TIPS_KEY, '1');
+    } catch {
+      // ignore storage quota errors
+    }
+    setCoachTipStep(null);
+  }, []);
+
+  const handleReplayCoachTips = useCallback(() => {
+    try {
+      window.localStorage.removeItem(COACH_TIPS_KEY);
+    } catch {
+      // ignore storage errors
+    }
+    setCoachTipStep(1);
+    setActiveTab('home');
+  }, []);
 
   // Friendly error formatting for Firebase Auth + mandatory Drive consent
   const formatSignInError = (err: unknown): string => {
@@ -772,7 +864,7 @@ export default function App() {
         setDriveConnected(false);
         await signOut(auth).catch(() => {});
         setAuthError(
-          'Google Drive permission is required to use Shopping Hisab. Please sign in again and check the Google Drive permission box.',
+          'Google Drive permission is required to use ShopMint. Please sign in again and check the Google Drive permission box.',
         );
         return;
       }
@@ -1029,6 +1121,8 @@ export default function App() {
           localQuotes: stateRef.current.localQuotes,
           estimateVersions: stateRef.current.estimateVersions,
           purchasesBySession: purchasesBySessionRef.current,
+          pantryQueue: stateRef.current.pantryQueue,
+          whatsappContacts: stateRef.current.whatsappContacts,
         });
         if (existingDrive?.snapshot) {
           driveDataFileIdRef.current = existingDrive.fileId;
@@ -1116,6 +1210,8 @@ export default function App() {
         localQuotes: stateRef.current.localQuotes,
         estimateVersions: stateRef.current.estimateVersions,
         purchasesBySession: purchasesBySessionRef.current,
+        pantryQueue: stateRef.current.pantryQueue,
+        whatsappContacts: stateRef.current.whatsappContacts,
       });
       const merged = mergeWorkspaceSnapshots(res.snapshot, localSnap) || res.snapshot;
       applyWorkspaceSnapshot(merged);
@@ -1359,7 +1455,7 @@ export default function App() {
       priceUnavailable: false,
       estimatedUnitPrice: estUnit,
       estimatedTotal: Number((qty * estUnit).toFixed(2)),
-      priceSource: estUnit > 0 ? 'user' : 'none',
+      priceSource: estUnit > 0 ? 'history' : 'none',
       priceConfidence: estUnit > 0 ? 'high' : 'none',
       actualQuantity: initialPurchase ? Math.max(0, Number(initialPurchase.actualQuantity) || 0) : 0,
       actualUnitPrice: initialPurchase ? Math.max(0, Number(initialPurchase.actualUnitPrice) || 0) : 0,
@@ -1683,7 +1779,11 @@ export default function App() {
   const handleLoadPurchases = async (sessionId: string): Promise<ActualPurchase[]> => {
     const cached = purchasesBySessionRef.current[sessionId];
     if (cached) return cached;
-    if (hasFirestoreBackend && user && navigator.onLine) {
+    const hasLegacyFirestore =
+      typeof localStorage !== 'undefined' &&
+      user &&
+      localStorage.getItem(`hisab_has_legacy_${user.uid}`) === '1';
+    if (hasFirestoreBackend && hasLegacyFirestore && user && navigator.onLine) {
       try {
         const fetched = await fetchSessionPurchases(user.uid, sessionId);
         if (fetched.length > 0) {
@@ -2288,7 +2388,7 @@ export default function App() {
     commitWorkspaceMutation({
       profile: { ...base, ...patch, updatedAt: Date.now() },
     });
-    showToast('Profile saved. Welcome to Shopping Hisab!');
+    showToast('Profile saved. Welcome to ShopMint!');
   };
 
   // Loading auth gate
@@ -2380,15 +2480,8 @@ export default function App() {
       {/* Mobile compact header */}
       <header className="lg:hidden sticky top-0 z-30 h-14 px-4 flex items-center justify-between bg-white/94 dark:bg-[#111720]/94 backdrop-blur-md border-b border-[#111827]/7 dark:border-white/8 pt-safe">
         <div className="flex items-center gap-2">
-          <img
-            src="/src/assets/images/shopping_hisab_mark_1797657753377.jpg"
-            alt="Shopping Hisab"
-            referrerPolicy="no-referrer"
-            className="w-7 h-7 rounded-lg object-cover"
-          />
-          <span className="text-base font-extrabold tracking-tight text-[#0A5C48] dark:text-[#5FD1B6]">
-            Shopping Hisab
-          </span>
+          <BrandLogo animated className="w-8 h-8 shrink-0" />
+          <BrandWordmark tone="auto" size="sm" />
         </div>
         <div className="flex items-center gap-2">
           <PWAInstallButton variant="compact" />
@@ -2456,6 +2549,133 @@ export default function App() {
                   setHistorySelectedSession(session);
                   navigateTab('history');
                 }}
+                coachTipStep={coachTipStep}
+                onCoachNext={handleCoachNext}
+                onCoachSkip={handleCoachSkip}
+                pantryQueue={pantryQueue}
+                onAddPantryItem={(input) => {
+                  const key = makeItemKey(input.name);
+                  const exists = stateRef.current.pantryQueue.some(
+                    (q) => makeItemKey(q.name) === key,
+                  );
+                  if (exists) {
+                    showToast(`“${input.name}” is already in your queue`);
+                    return;
+                  }
+                  const now = Date.now();
+                  const nextItem: PantryQueueItem = {
+                    id: createLocalEntityId('pantry'),
+                    name: input.name.trim().slice(0, 80),
+                    quantity: Math.max(0.1, Number(input.quantity) || 1),
+                    unit: input.unit.trim() || 'piece',
+                    category: input.category || 'Grocery & Staples',
+                    urgency: input.urgency === 'urgent' ? 'urgent' : 'normal',
+                    createdAt: now,
+                    updatedAt: now,
+                  };
+                  commitWorkspaceMutation({
+                    pantryQueue: [nextItem, ...stateRef.current.pantryQueue],
+                  });
+                }}
+                onTogglePantryUrgency={(id) => {
+                  commitWorkspaceMutation({
+                    pantryQueue: stateRef.current.pantryQueue.map((q) =>
+                      q.id === id
+                        ? {
+                            ...q,
+                            urgency: q.urgency === 'urgent' ? 'normal' : 'urgent',
+                            updatedAt: Date.now(),
+                          }
+                        : q,
+                    ),
+                  });
+                }}
+                onUpdateNextShopDate={(isoDate) => {
+                  const currentProfile = stateRef.current.profile;
+                  if (!currentProfile) return;
+                  commitWorkspaceMutation({
+                    profile: {
+                      ...currentProfile,
+                      nextShopTargetDate: isoDate || undefined,
+                      updatedAt: Date.now(),
+                    },
+                  });
+                }}
+                onRemovePantryItem={(id) => {
+                  commitWorkspaceMutation({
+                    pantryQueue: stateRef.current.pantryQueue.filter((q) => q.id !== id),
+                  });
+                }}
+                onClearPantryQueue={() => {
+                  commitWorkspaceMutation({ pantryQueue: [] });
+                  showToast('Running low note cleared');
+                }}
+                onMovePantryQueueToTrip={async () => {
+                  const queued = [...stateRef.current.pantryQueue];
+                  if (queued.length === 0) return;
+                  let targetListId =
+                    (activeSession?.selectedListIds || []).find((id) =>
+                      stateRef.current.lists.some((l) => l.id === id),
+                    ) || stateRef.current.lists[0]?.id;
+                  if (!targetListId) {
+                    const createdList = await handleCreateList('Monthly Grocery');
+                    targetListId = createdList.id;
+                  }
+                  if (!activeSession) {
+                    await handleCreateNewTrip({
+                      title: 'Grocery Trip',
+                      tripDate: todayISO(),
+                      selectedListIds: [targetListId],
+                    });
+                  }
+                  const existingKeys = new Set(
+                    stateRef.current.items
+                      .filter((i) => i.listId === targetListId)
+                      .map((i) => makeItemKey(i.name)),
+                  );
+                  let added = 0;
+                  for (const q of queued) {
+                    const k = makeItemKey(q.name);
+                    if (existingKeys.has(k)) continue;
+                    await handleAddItem({
+                      listId: targetListId,
+                      name: q.name,
+                      quantity: q.quantity,
+                      unit: q.unit,
+                      category: q.category,
+                      notes: 'From running-low queue',
+                    });
+                    existingKeys.add(k);
+                    added += 1;
+                  }
+                  commitWorkspaceMutation({ pantryQueue: [] });
+                  navigateTab('shopping');
+                  showToast(
+                    added > 0
+                      ? `Moved ${added} item${added === 1 ? '' : 's'} to your trip`
+                      : 'All queued items were already in your list',
+                  );
+                }}
+                whatsappContacts={whatsappContacts}
+                onAddWhatsAppContact={(input) => {
+                  const now = Date.now();
+                  const nextContact: WhatsAppContact = {
+                    id: createLocalEntityId('wa'),
+                    name: input.name.trim().slice(0, 40),
+                    phone: input.phone,
+                    createdAt: now,
+                    updatedAt: now,
+                  };
+                  commitWorkspaceMutation({
+                    whatsappContacts: [nextContact, ...stateRef.current.whatsappContacts],
+                  });
+                }}
+                onDeleteWhatsAppContact={(id) => {
+                  commitWorkspaceMutation({
+                    whatsappContacts: stateRef.current.whatsappContacts.filter((c) => c.id !== id),
+                  });
+                }}
+                onNotify={showToast}
               />
             )}
 
@@ -2512,6 +2732,36 @@ export default function App() {
                 }}
                 onLoadPurchases={handleLoadPurchases}
                 onLogExport={handleLogAudit}
+                coachTipStep={coachTipStep}
+                onCoachNext={handleCoachNext}
+                onCoachSkip={handleCoachSkip}
+                pantryQueue={pantryQueue}
+                onRemovePantryItems={(ids) => {
+                  const removeSet = new Set(ids);
+                  commitWorkspaceMutation({
+                    pantryQueue: stateRef.current.pantryQueue.filter((q) => !removeSet.has(q.id)),
+                  });
+                }}
+                whatsappContacts={whatsappContacts}
+                onAddWhatsAppContact={(input) => {
+                  const now = Date.now();
+                  const nextContact: WhatsAppContact = {
+                    id: createLocalEntityId('wa'),
+                    name: input.name.trim().slice(0, 40),
+                    phone: input.phone,
+                    createdAt: now,
+                    updatedAt: now,
+                  };
+                  commitWorkspaceMutation({
+                    whatsappContacts: [nextContact, ...stateRef.current.whatsappContacts],
+                  });
+                }}
+                onDeleteWhatsAppContact={(id) => {
+                  commitWorkspaceMutation({
+                    whatsappContacts: stateRef.current.whatsappContacts.filter((c) => c.id !== id),
+                  });
+                }}
+                onNotify={showToast}
               />
             )}
 
@@ -2536,6 +2786,26 @@ export default function App() {
                 onLogExport={handleLogAudit}
                 initialSelectedSession={historySelectedSession}
                 onClearSelectedSession={() => setHistorySelectedSession(null)}
+                whatsappContacts={whatsappContacts}
+                onAddWhatsAppContact={(input) => {
+                  const now = Date.now();
+                  const nextContact: WhatsAppContact = {
+                    id: createLocalEntityId('wa'),
+                    name: input.name.trim().slice(0, 40),
+                    phone: input.phone,
+                    createdAt: now,
+                    updatedAt: now,
+                  };
+                  commitWorkspaceMutation({
+                    whatsappContacts: [nextContact, ...stateRef.current.whatsappContacts],
+                  });
+                }}
+                onDeleteWhatsAppContact={(id) => {
+                  commitWorkspaceMutation({
+                    whatsappContacts: stateRef.current.whatsappContacts.filter((c) => c.id !== id),
+                  });
+                }}
+                onNotify={showToast}
               />
             )}
 
@@ -2544,6 +2814,26 @@ export default function App() {
                 completedSessions={completedSessions}
                 onLoadPurchases={handleLoadPurchases}
                 onLogExport={handleLogAudit}
+                whatsappContacts={whatsappContacts}
+                onAddWhatsAppContact={(input) => {
+                  const now = Date.now();
+                  const nextContact: WhatsAppContact = {
+                    id: createLocalEntityId('wa'),
+                    name: input.name.trim().slice(0, 40),
+                    phone: input.phone,
+                    createdAt: now,
+                    updatedAt: now,
+                  };
+                  commitWorkspaceMutation({
+                    whatsappContacts: [nextContact, ...stateRef.current.whatsappContacts],
+                  });
+                }}
+                onDeleteWhatsAppContact={(id) => {
+                  commitWorkspaceMutation({
+                    whatsappContacts: stateRef.current.whatsappContacts.filter((c) => c.id !== id),
+                  });
+                }}
+                onNotify={showToast}
               />
             )}
 
@@ -2552,7 +2842,6 @@ export default function App() {
                 profile={profile}
                 email={user?.email || 'Local device mode'}
                 isGuestMode={isGuestMode && !user}
-                completedSessions={completedSessions}
                 driveConnected={driveConnected}
                 driveTokenExpired={driveTokenExpired}
                 driveBusy={driveBusy}
@@ -2567,10 +2856,9 @@ export default function App() {
                 onUpgradeGuestToGoogle={handleUpgradeGuestToGoogle}
                 onOpenLegal={(tab) => setLegalModalTab(tab)}
                 onSaveSettings={handleSaveSettings}
-                onLoadPurchases={handleLoadPurchases}
-                onLogExport={handleLogAudit}
                 onSignOut={() => void handleSignOut()}
                 onSwitchAccount={() => void handleSwitchAccount()}
+                onReplayCoachTips={handleReplayCoachTips}
                 authSwitching={authSwitching}
               />
             )}

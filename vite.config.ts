@@ -21,12 +21,12 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'Shopping Hisab',
-          short_name: 'ShopHisab',
+          name: 'ShopMint',
+          short_name: 'ShopMint',
           description:
-            'Free Indian household grocery planner, Hinglish & voice parser, bill OCR scanner, and Google Drive sync in ₹.',
-          theme_color: '#0F5C4C',
-          background_color: '#FAF6F0',
+            'Shop fast, shop smart. Smart grocery planner, voice parser, WhatsApp list sharing, bill scanner, and Google Drive sync in ₹.',
+          theme_color: '#0A5C48',
+          background_color: '#F4F6F9',
           display: 'standalone',
           orientation: 'portrait',
           start_url: '/',
@@ -90,7 +90,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
         },
       }),

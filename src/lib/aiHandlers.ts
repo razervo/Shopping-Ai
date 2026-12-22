@@ -153,7 +153,7 @@ export async function handleParseItems(payload: unknown, cfg: AiHandlerConfig): 
     const model = cfg.model || 'gemini-3.5-flash-lite';
     const interaction = await ai.interactions.create({
       model,
-      system_instruction: `You are an Indian household grocery parser for Shopping Hisab.
+      system_instruction: `You are an Indian household grocery parser for ShopMint.
 Parse the user's English, Hinglish, or transliterated Hindi grocery entry into structured items.
 Common mappings:
 - atta / gehu -> Atta (Grains & Atta)
@@ -232,61 +232,72 @@ export async function handleEstimatePrices(payload: unknown, cfg: AiHandlerConfi
   try {
     const ai = createGeminiClient(cfg);
     const model = cfg.model || 'gemini-3.5-flash-lite';
-    const listText = parsed.data.items
-      .map((i) => `- id: "${i.id}", name: "${i.name}", qty: ${i.quantity}, unit: "${i.unit}", category: "${i.category}"`)
-      .join('\n');
+    const items = parsed.data.items;
 
-    const interaction = await ai.interactions.create({
-      model,
-      system_instruction: `You estimate indicative everyday retail grocery prices in Indian Rupees (INR / ₹) for households in ${parsed.data.region}.
+    // Split larger lists into parallel chunks of 20 so responses stay fast and reliable
+    const chunks: Array<typeof items> = [];
+    for (let i = 0; i < items.length; i += 20) {
+      chunks.push(items.slice(i, i + 20));
+    }
+
+    const estimateChunk = async (chunk: typeof items) => {
+      const listText = chunk
+        .map((i) => `- id: "${i.id}", name: "${i.name}", qty: ${i.quantity}, unit: "${i.unit}", category: "${i.category}"`)
+        .join('\n');
+
+      const interaction = await ai.interactions.create({
+        model,
+        system_instruction: `You estimate indicative everyday retail grocery prices in Indian Rupees (INR / ₹) for households in ${parsed.data.region}.
 Return estimatedUnitPrice as the approximate price for ONE unit of the exact unit provided (e.g. if unit is "kg", price per 1 kg; if unit is "g", price per 1 g; if unit is "ml", price per 1 ml; if unit is "packet", price per 1 packet; if unit is "dozen", price per 1 dozen).
-Multiply carefully in your head so estimatedUnitPrice * qty gives a realistic Indian retail total in ₹.
+Ensure estimatedUnitPrice * qty gives a realistic Indian retail total in ₹.
 Set confidence to "high" for staples with stable ranges, "medium" for seasonal produce/brands, or "low" for vague item names.
-Keep note brief (under 60 chars) stating the assumption (e.g. "Approx. local kirana/supermarket rate").`,
-      input: `Estimate unit prices in INR for:\n${listText}`,
-      store: false,
-      generation_config: { thinking_level: 'low' },
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            estimates: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  id: { type: 'string' },
-                  estimatedUnitPrice: { type: 'number' },
-                  confidence: { type: 'string', enum: ['low', 'medium', 'high'] },
-                  note: { type: 'string' },
+Keep note brief (under 50 chars) stating the assumption.`,
+        input: `Estimate unit prices in INR for:\n${listText}`,
+        store: false,
+        generation_config: { thinking_level: 'minimal' },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              estimates: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    id: { type: 'string' },
+                    estimatedUnitPrice: { type: 'number' },
+                    confidence: { type: 'string', enum: ['low', 'medium', 'high'] },
+                    note: { type: 'string' },
+                  },
+                  required: ['id', 'estimatedUnitPrice', 'confidence', 'note'],
                 },
-                required: ['id', 'estimatedUnitPrice', 'confidence', 'note'],
               },
             },
+            required: ['estimates'],
           },
-          required: ['estimates'],
         },
-      },
-    });
+      });
 
-    const jsonStr = interaction.output_text?.trim() || '{"estimates":[]}';
-    const data = JSON.parse(jsonStr) as {
-      estimates?: Array<{ id: string; estimatedUnitPrice: number; confidence: 'low' | 'medium' | 'high'; note: string }>;
+      const jsonStr = interaction.output_text?.trim() || '{"estimates":[]}';
+      const data = JSON.parse(jsonStr) as {
+        estimates?: Array<{ id: string; estimatedUnitPrice: number; confidence: 'low' | 'medium' | 'high'; note: string }>;
+      };
+      return Array.isArray(data.estimates) ? data.estimates : [];
     };
+
+    const chunkResults = await Promise.all(chunks.map(estimateChunk));
+    const merged = chunkResults.flat().map((e) => ({
+      id: String(e.id),
+      estimatedUnitPrice: Math.max(0, Number(e.estimatedUnitPrice) || 0),
+      confidence: ['low', 'medium', 'high'].includes(e.confidence) ? e.confidence : 'medium',
+      note: String(e.note || '').slice(0, 120),
+    }));
+
     return {
       status: 200,
-      body: {
-        estimates: Array.isArray(data.estimates)
-          ? data.estimates.map((e) => ({
-              id: String(e.id),
-              estimatedUnitPrice: Math.max(0, Number(e.estimatedUnitPrice) || 0),
-              confidence: ['low', 'medium', 'high'].includes(e.confidence) ? e.confidence : 'medium',
-              note: String(e.note || '').slice(0, 120),
-            }))
-          : [],
-      },
+      body: { estimates: merged },
     };
   } catch (err) {
     const mapped = mapGeminiError(err);

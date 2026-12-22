@@ -2,6 +2,7 @@ import React from 'react';
 import { Home, ShoppingBasket, History, BarChart3, User } from 'lucide-react';
 import type { NavTab } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
+import { BrandLogo, BrandWordmark } from './BrandLogo';
 
 interface BottomNavProps {
   activeTab: NavTab;
@@ -38,13 +39,8 @@ export const BottomNav: React.FC<BottomNavProps> = ({
             onClick={() => onChange('home')}
             className="flex items-center gap-2.5 text-lg font-extrabold tracking-tight text-[#0A5C48] dark:text-[#5FD1B6] whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <img
-              src="/src/assets/images/shopping_hisab_mark_1797657753377.jpg"
-              alt="Shopping Hisab"
-              referrerPolicy="no-referrer"
-              className="w-8 h-8 rounded-lg object-cover"
-            />
-            Shopping Hisab
+            <BrandLogo animated className="w-8 h-8 shrink-0" />
+            <BrandWordmark tone="auto" size="md" />
           </button>
 
           <nav className="flex items-center gap-7" aria-label="Primary navigation">
