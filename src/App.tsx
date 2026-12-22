@@ -48,7 +48,6 @@ import {
   createLocalEntityId,
   type DriveWorkspaceSnapshot,
   GUEST_USER_UID,
-  isGuestModeSelected,
   isWorkspaceNonEmpty,
   loadWorkspaceFromIDB,
   mergeWorkspaceSnapshots,
@@ -82,8 +81,9 @@ import {
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
-  const [isGuestMode, setIsGuestMode] = useState<boolean>(() => isGuestModeSelected());
+  const [isGuestMode, setIsGuestMode] = useState<boolean>(false);
   const [authLoading, setAuthLoading] = useState(false);
+  const [authLoadingLabel, setAuthLoadingLabel] = useState<string>('');
   const [authError, setAuthError] = useState<string | null>(null);
 
   const [dataLoading, setDataLoading] = useState(false);
@@ -434,18 +434,25 @@ export default function App() {
     }
   }, [isOnline, pendingDriveSync, activeUid, flushDriveSyncNow]);
 
-  // Auth listener — supports both Firebase Google users and free local-device guest mode
+  // Auth listener — Google Drive is compulsory; never auto-enter guest mode
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (nextUser) => {
       const prevUid = activeUidRef.current;
+      setGuestModeSelected(false);
+      setIsGuestMode(false);
       if (nextUser) {
-        setGuestModeSelected(false);
-        setIsGuestMode(false);
         if (prevUid && prevUid !== nextUser.uid && prevUid !== GUEST_USER_UID) {
           clearWorkspaceState(true);
         }
         activeUidRef.current = nextUser.uid;
-      } else if (!isGuestModeSelected()) {
+        if (!getCachedDriveToken()) {
+          setDriveConnected(false);
+          setDriveTokenExpired(true);
+        }
+      } else {
+        clearDriveToken();
+        setDriveConnected(false);
+        setDriveTokenExpired(false);
         clearWorkspaceState(true);
       }
       setUser(nextUser);
@@ -705,21 +712,15 @@ export default function App() {
 
   // Keep Drive connection status synced with in-memory token expiry
   useEffect(() => {
-    if (isGuestMode) {
+    if (!user) {
       setDriveConnected(false);
       setDriveTokenExpired(false);
       return;
     }
-    const hasAccount = Boolean(profile?.driveAccountEmail);
     const hasToken = Boolean(getCachedDriveToken());
-    if (!hasAccount) {
-      setDriveConnected(false);
-      setDriveTokenExpired(false);
-    } else {
-      setDriveConnected(hasToken);
-      setDriveTokenExpired(!hasToken);
-    }
-  }, [profile?.driveAccountEmail, isGuestMode]);
+    setDriveConnected(hasToken);
+    setDriveTokenExpired(!hasToken);
+  }, [user, profile?.driveAccountEmail]);
 
   const activeSession = useMemo(() => {
     const openSessions = sessions.filter((s) => s.status !== 'completed');
@@ -738,64 +739,136 @@ export default function App() {
     [items],
   );
 
-  // Enter free offline/local mode with zero login gate
-  const handleContinueLocal = () => {
-    setAuthError(null);
-    setGuestModeSelected(true);
-    setIsGuestMode(true);
-    activeUidRef.current = GUEST_USER_UID;
+  // Friendly error formatting for Firebase Auth + mandatory Drive consent
+  const formatSignInError = (err: unknown): string => {
+    const msg = err instanceof Error ? err.message : String(err || 'Sign-in failed.');
+    if (msg.includes('popup-closed')) {
+      return 'Sign-in cancelled. Tap Continue with Google & Drive and allow Google Drive access to continue.';
+    }
+    if (msg.includes('popup-blocked')) {
+      return 'Popup was blocked by your browser. Please allow popups for this site and try again.';
+    }
+    if (msg.includes('DB_TIMEOUT') || msg.includes('auth/internal-error')) {
+      return 'Browser storage timed out during sign-in. Please close extra tabs or reload and try again.';
+    }
+    return msg;
   };
 
-  // Sign in with Google & automatically connect personal Google Drive
+  // Sign in with Google & strictly require Google Drive (drive.file) permission before entering
   const handleSignIn = async () => {
     setAuthLoading(true);
+    setAuthLoadingLabel('Connecting Google & Drive…');
     setAuthError(null);
+    setDriveError(null);
     try {
+      googleProvider.setCustomParameters({ prompt: 'consent select_account' });
       const result = await signInWithPopup(auth, googleProvider);
       const credential = GoogleAuthProvider.credentialFromResult(result);
       const accessToken = credential?.accessToken || null;
-      if (accessToken && result.user) {
-        const accountEmail = result.user.email || '';
-        setDriveTokenFromCredential(accessToken, accountEmail);
-        setDriveConnected(true);
-        setDriveTokenExpired(false);
-        void (async () => {
-          try {
-            const folderId = await ensureShoppingHisabFolder(accessToken);
-            if (activeUidRef.current === result.user.uid) {
-              const nextProfile: UserProfile = stateRef.current.profile
-                ? { ...stateRef.current.profile, driveFolderId: folderId, driveAccountEmail: accountEmail }
-                : {
-                    ownerId: result.user.uid,
-                    displayName: result.user.displayName || accountEmail.split('@')[0] || 'Household',
-                    email: accountEmail,
-                    photoURL: result.user.photoURL || '',
-                    currency: 'INR',
-                    preferredUnits: 'metric',
-                    language: 'en',
-                    theme: 'light',
-                    monthlyBudget: 12000,
-                    defaultShop: '',
-                    driveFolderId: folderId,
-                    driveAccountEmail: accountEmail,
-                  };
-              commitWorkspaceMutation({ profile: nextProfile });
-              showToast('Signed in & Google Drive sync active');
-            }
-          } catch {
-            // Optional Drive setup failure never blocks sign-in
-          }
-        })();
+      const u = result.user;
+
+      if (!u || !accessToken) {
+        clearDriveToken();
+        setDriveConnected(false);
+        await signOut(auth).catch(() => {});
+        setAuthError(
+          'Google Drive permission is required to use Shopping Hisab. Please sign in again and check the Google Drive permission box.',
+        );
+        return;
       }
+
+      setAuthLoadingLabel('Verifying Google Drive folder…');
+      let folderId = '';
+      try {
+        folderId = await ensureShoppingHisabFolder(accessToken);
+      } catch {
+        clearDriveToken();
+        setDriveConnected(false);
+        await signOut(auth).catch(() => {});
+        setAuthError(
+          'Could not verify Google Drive access. Please tap Continue with Google & Drive and allow the Google Drive permission box.',
+        );
+        return;
+      }
+
+      const accountEmail = u.email || '';
+
+      // Seamlessly migrate any legacy local guest workspace into the newly connected Drive account
+      try {
+        const guestRecord = await loadWorkspaceFromIDB(GUEST_USER_UID);
+        if (guestRecord?.snapshot && isWorkspaceNonEmpty(guestRecord.snapshot)) {
+          const rebasedGuest: DriveWorkspaceSnapshot = {
+            ...guestRecord.snapshot,
+            userEmail: accountEmail,
+            profile: {
+              ...(guestRecord.snapshot.profile || createDefaultGuestProfile()),
+              ownerId: u.uid,
+              displayName:
+                guestRecord.snapshot.profile?.displayName !== 'Household'
+                  ? guestRecord.snapshot.profile?.displayName || u.displayName || 'Household'
+                  : u.displayName || 'Household',
+              email: accountEmail,
+              photoURL: u.photoURL || '',
+              driveFolderId: folderId,
+              driveAccountEmail: accountEmail,
+            },
+            lists: guestRecord.snapshot.lists.map((l) => ({ ...l, ownerId: u.uid })),
+            items: guestRecord.snapshot.items.map((i) => ({ ...i, ownerId: u.uid })),
+            sessions: guestRecord.snapshot.sessions.map((s) => ({ ...s, ownerId: u.uid })),
+            bills: guestRecord.snapshot.bills.map((b) => ({ ...b, ownerId: u.uid })),
+            priceHistory: guestRecord.snapshot.priceHistory.map((p) => ({ ...p, ownerId: u.uid })),
+            localQuotes: guestRecord.snapshot.localQuotes.map((q) => ({ ...q, ownerId: u.uid })),
+            estimateVersions: guestRecord.snapshot.estimateVersions.map((ev) => ({ ...ev, ownerId: u.uid })),
+          };
+          const existingAccount = await loadWorkspaceFromIDB(u.uid);
+          const merged = mergeWorkspaceSnapshots(rebasedGuest, existingAccount?.snapshot || null);
+          if (merged) {
+            await saveWorkspaceToIDB({
+              uid: u.uid,
+              snapshot: merged,
+              pendingDriveSync: true,
+              lastDriveSyncMs: existingAccount?.lastDriveSyncMs || 0,
+              driveDataFileId: existingAccount?.driveDataFileId || '',
+            });
+          }
+          await clearWorkspaceFromIDB(GUEST_USER_UID);
+        }
+      } catch {
+        // Non-fatal migration error; proceed cleanly with Drive-backed sign-in
+      }
+
+      setGuestModeSelected(false);
+      setIsGuestMode(false);
+      setDriveTokenFromCredential(accessToken, accountEmail);
+      setDriveConnected(true);
+      setDriveTokenExpired(false);
+
+      const nextProfile: UserProfile = stateRef.current.profile
+        ? { ...stateRef.current.profile, driveFolderId: folderId, driveAccountEmail: accountEmail }
+        : {
+            ownerId: u.uid,
+            displayName: u.displayName || accountEmail.split('@')[0] || 'Household',
+            email: accountEmail,
+            photoURL: u.photoURL || '',
+            currency: 'INR',
+            preferredUnits: 'metric',
+            language: 'en',
+            theme: 'light',
+            monthlyBudget: 12000,
+            defaultShop: '',
+            driveFolderId: folderId,
+            driveAccountEmail: accountEmail,
+          };
+      activeUidRef.current = u.uid;
+      commitWorkspaceMutation({ profile: nextProfile });
+      showToast('Signed in & Google Drive connected');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Sign-in failed.';
-      setAuthError(
-        msg.includes('popup-closed')
-          ? 'Sign-in cancelled. Tap Continue with Google to try again.'
-          : msg,
-      );
+      clearDriveToken();
+      setDriveConnected(false);
+      setAuthError(formatSignInError(err));
     } finally {
       setAuthLoading(false);
+      setAuthLoadingLabel('');
     }
   };
 
@@ -887,40 +960,39 @@ export default function App() {
       clearWorkspaceState(true);
       await signOut(auth);
       setActiveTab('home');
-      googleProvider.setCustomParameters({ prompt: 'select_account' });
+      googleProvider.setCustomParameters({ prompt: 'consent select_account' });
       const result = await signInWithPopup(auth, googleProvider);
       const credential = GoogleAuthProvider.credentialFromResult(result);
       const accessToken = credential?.accessToken || null;
-      if (accessToken && result.user) {
-        const accountEmail = result.user.email || '';
-        setDriveTokenFromCredential(accessToken, accountEmail);
-        setDriveConnected(true);
-        setDriveTokenExpired(false);
-        void (async () => {
-          try {
-            const folderId = await ensureShoppingHisabFolder(accessToken);
-            if (activeUidRef.current === result.user.uid && stateRef.current.profile) {
-              commitWorkspaceMutation({
-                profile: {
-                  ...stateRef.current.profile,
-                  driveFolderId: folderId,
-                  driveAccountEmail: accountEmail,
-                },
-              });
-            }
-            showToast(`Switched to ${accountEmail}`);
-          } catch {
-            // Optional Drive setup failure should not block account switch
-          }
-        })();
+      if (!accessToken || !result.user) {
+        clearDriveToken();
+        setDriveConnected(false);
+        await signOut(auth).catch(() => {});
+        setAuthError(
+          'Google Drive permission is required. Please select an account and check the Google Drive permission box.',
+        );
+        return;
       }
+      const accountEmail = result.user.email || '';
+      const folderId = await ensureShoppingHisabFolder(accessToken);
+      setDriveTokenFromCredential(accessToken, accountEmail);
+      setDriveConnected(true);
+      setDriveTokenExpired(false);
+      activeUidRef.current = result.user.uid;
+      if (stateRef.current.profile) {
+        commitWorkspaceMutation({
+          profile: {
+            ...stateRef.current.profile,
+            driveFolderId: folderId,
+            driveAccountEmail: accountEmail,
+          },
+        });
+      }
+      showToast(`Switched to ${accountEmail}`);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Account switch failed.';
-      setAuthError(
-        msg.includes('popup-closed')
-          ? 'Account selection cancelled. Sign in with any approved Google account.'
-          : msg,
-      );
+      clearDriveToken();
+      setDriveConnected(false);
+      setAuthError(formatSignInError(err));
     } finally {
       setAuthSwitching(false);
     }
@@ -982,12 +1054,9 @@ export default function App() {
       await flushDriveSyncNow(user.uid, mergedSnap);
       showToast('Google Drive connected & synced');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not connect Google Drive.';
-      setDriveError(
-        msg.includes('popup-closed')
-          ? 'Google Drive connection cancelled.'
-          : msg,
-      );
+      setDriveConnected(false);
+      setDriveTokenExpired(true);
+      setDriveError(formatSignInError(err));
     } finally {
       setDriveBusy(false);
     }
@@ -999,15 +1068,9 @@ export default function App() {
     setDriveError(null);
     try {
       clearDriveToken();
-      if (stateRef.current.profile) {
-        commitWorkspaceMutation({
-          profile: { ...stateRef.current.profile, driveFolderId: '', driveAccountEmail: '' },
-        });
-      }
       setDriveConnected(false);
-      setDriveTokenExpired(false);
-      setPendingDriveSync(false);
-      showToast('Google Drive disconnected');
+      setDriveTokenExpired(true);
+      showToast('Google Drive paused — reconnect to continue');
     } catch (err) {
       setDriveError(err instanceof Error ? err.message : 'Could not disconnect Google Drive.');
     } finally {
@@ -2237,15 +2300,40 @@ export default function App() {
     );
   }
 
-  if (!user && !isGuestMode) {
+  // Mandatory Google Sign-In & Drive permission gate (no guest bypass)
+  if (!user || (authLoading && !driveConnected)) {
     return (
       <>
         <AuthScreen
+          mode="signin"
           onSignIn={handleSignIn}
-          onContinueLocal={handleContinueLocal}
           onOpenLegal={(tab) => setLegalModalTab(tab)}
           loading={authLoading}
+          loadingLabel={authLoadingLabel}
           error={authError}
+        />
+        <PrivacyTermsModal
+          open={Boolean(legalModalTab)}
+          initialTab={legalModalTab || 'privacy'}
+          onClose={() => setLegalModalTab(null)}
+        />
+      </>
+    );
+  }
+
+  // Returning signed-in user whose ~1-hour Drive access token expired or is not active yet
+  if (!driveConnected || driveTokenExpired) {
+    return (
+      <>
+        <AuthScreen
+          mode="reconnect"
+          reconnectEmail={user.email || profile?.driveAccountEmail || ''}
+          onSignIn={() => void handleConnectDrive()}
+          onSignOut={() => void handleSignOut()}
+          onOpenLegal={(tab) => setLegalModalTab(tab)}
+          loading={driveBusy}
+          loadingLabel="Reconnecting Google Drive…"
+          error={driveError || authError}
         />
         <PrivacyTermsModal
           open={Boolean(legalModalTab)}

@@ -150,7 +150,7 @@ export async function handleParseItems(payload: unknown, cfg: AiHandlerConfig): 
 
   try {
     const ai = createGeminiClient(cfg);
-    const model = cfg.model || 'gemini-2.5-flash';
+    const model = cfg.model || 'gemini-3.5-flash-lite';
     const interaction = await ai.interactions.create({
       model,
       system_instruction: `You are an Indian household grocery parser for Shopping Hisab.
@@ -231,7 +231,7 @@ export async function handleEstimatePrices(payload: unknown, cfg: AiHandlerConfi
 
   try {
     const ai = createGeminiClient(cfg);
-    const model = cfg.model || 'gemini-2.5-flash';
+    const model = cfg.model || 'gemini-3.5-flash-lite';
     const listText = parsed.data.items
       .map((i) => `- id: "${i.id}", name: "${i.name}", qty: ${i.quantity}, unit: "${i.unit}", category: "${i.category}"`)
       .join('\n');
@@ -303,7 +303,7 @@ export async function handleScanBill(payload: unknown, cfg: AiHandlerConfig): Pr
   try {
     const mediaBlock = buildMediaBlock(parsed.data.mimeType, parsed.data.base64Data);
     const ai = createGeminiClient(cfg);
-    const model = cfg.model || 'gemini-2.5-flash';
+    const model = cfg.model || 'gemini-3.5-flash-lite';
 
     const interaction = await ai.interactions.create({
       model,
@@ -495,7 +495,7 @@ export async function handleScanList(payload: unknown, cfg: AiHandlerConfig): Pr
   try {
     const mediaBlock = buildMediaBlock(parsed.data.mimeType, parsed.data.base64Data);
     const ai = createGeminiClient(cfg);
-    const model = cfg.model || 'gemini-2.5-flash';
+    const model = cfg.model || 'gemini-3.5-flash-lite';
 
     const interaction = await ai.interactions.create({
       model,
@@ -617,7 +617,7 @@ export async function handleComparePrices(payload: unknown, cfg: AiHandlerConfig
 
   try {
     const ai = createGeminiClient(cfg);
-    const model = cfg.model || 'gemini-2.5-flash';
+    const model = cfg.model || 'gemini-3.5-flash-lite';
     const listText = parsed.data.items
       .map((i) => `- id: "${i.id}", name: "${i.name}", qty: ${i.quantity}, unit: "${i.unit}", category: "${i.category}"`)
       .join('\n');

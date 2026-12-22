@@ -1,5 +1,11 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import {
+  browserLocalPersistence,
+  browserPopupRedirectResolver,
+  GoogleAuthProvider,
+  initializeAuth,
+  inMemoryPersistence,
+} from 'firebase/auth';
 import { doc, getDocFromServer, initializeFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
@@ -34,10 +40,17 @@ export const db = initializeFirestore(
   { experimentalForceLongPolling: true },
   activeFirebaseConfig.firestoreDatabaseId || undefined,
 );
-export const auth = getAuth(app);
+
+// Use localStorage + in-memory persistence instead of default IndexedDB to eliminate
+// Firebase Auth DB_TIMEOUT (auth/internal-error) on Android Chrome PWAs and mobile WebViews.
+export const auth = initializeAuth(app, {
+  persistence: [browserLocalPersistence, inMemoryPersistence],
+  popupRedirectResolver: browserPopupRedirectResolver,
+});
+
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.addScope('https://www.googleapis.com/auth/drive.file');
-googleProvider.setCustomParameters({ prompt: 'select_account' });
+googleProvider.setCustomParameters({ prompt: 'consent select_account' });
 
 export enum OperationType {
   CREATE = 'create',

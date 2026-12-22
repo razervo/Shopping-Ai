@@ -1,12 +1,15 @@
 import React from 'react';
-import { ReceiptText, TrendingDown, Mic, ShieldCheck, Loader2, Smartphone, HardDrive } from 'lucide-react';
+import { ReceiptText, TrendingDown, Mic, ShieldCheck, Loader2, HardDrive, LogOut } from 'lucide-react';
 
 interface AuthScreenProps {
   onSignIn: () => void;
-  onContinueLocal: () => void;
+  onSignOut?: () => void;
   onOpenLegal: (tab: 'privacy' | 'terms') => void;
   loading: boolean;
+  loadingLabel?: string;
   error: string | null;
+  mode?: 'signin' | 'reconnect';
+  reconnectEmail?: string;
 }
 
 const FEATURES = [
@@ -34,15 +37,20 @@ const FEATURES = [
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({
   onSignIn,
-  onContinueLocal,
+  onSignOut,
   onOpenLegal,
   loading,
+  loadingLabel,
   error,
+  mode = 'signin',
+  reconnectEmail,
 }) => {
+  const isReconnect = mode === 'reconnect';
+
   return (
     <div className="min-h-screen bg-[#FAF6F0] dark:bg-[#111917] flex flex-col lg:grid lg:grid-cols-12">
       {/* Left Brand & Editorial Photo Panel */}
-      <div className="relative lg:col-span-7 flex flex-col justify-between overflow-hidden min-h-[320px] lg:min-h-screen bg-[#0F5C4C]">
+      <div className="relative lg:col-span-7 flex flex-col justify-between overflow-hidden min-h-[300px] lg:min-h-screen bg-[#0F5C4C]">
         <img
           src="/src/assets/images/hero_indian_groceries_1797657752894.jpg"
           alt="Fresh Indian household groceries including basmati rice, toor dal, onions, tomatoes, and coriander"
@@ -69,19 +77,29 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             Every rupee planned, every bill accounted for.
           </h1>
           <p className="text-base text-[#FAF6F0]/90 leading-relaxed max-w-md">
-            Free for every household. Store all lists, budgets, and receipts inside your own Google Drive or right on your phone.
+            Free for every household. All lists, budgets, and receipts stay backed up privately inside your own Google Drive.
           </p>
         </div>
       </div>
 
-      {/* Right Sign-In Panel */}
+      {/* Right Sign-In / Mandatory Drive Gate Panel */}
       <div className="lg:col-span-5 flex flex-col justify-center p-6 sm:p-12 lg:p-16">
         <div className="max-w-md w-full mx-auto">
           <h2 className="text-2xl font-bold text-[#1A2421] dark:text-[#F4F1EA] mb-2">
-            Welcome to Shopping Hisab
+            {isReconnect ? 'Reconnect Google Drive' : 'Welcome to Shopping Hisab'}
           </h2>
           <p className="text-sm text-[#5C6B66] dark:text-[#A3B3AE] mb-6 leading-relaxed">
-            Connect Google to store and sync your grocery trips, bills, and receipts inside your own private Google Drive folder.
+            {isReconnect ? (
+              <>
+                Your Google Drive session for{' '}
+                <strong className="text-[#1A2421] dark:text-[#F4F1EA]">
+                  {reconnectEmail || 'your account'}
+                </strong>{' '}
+                needs permission again to keep your lists, bills, and receipts backed up safely.
+              </>
+            ) : (
+              'Sign in with Google and allow Google Drive access so every list, bill, and receipt is saved securely in your own private Drive folder.'
+            )}
           </p>
 
           <div className="space-y-3">
@@ -94,28 +112,38 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               {loading ? (
                 <>
                   <Loader2 className="w-5 h-5 animate-spin" />
-                  Signing in…
+                  {loadingLabel || (isReconnect ? 'Reconnecting Drive…' : 'Connecting Google & Drive…')}
                 </>
               ) : (
                 <>
-                  <span className="w-6 h-6 rounded-full bg-white text-[#0F5C4C] font-extrabold text-sm flex items-center justify-center">
-                    G
-                  </span>
-                  Continue with Google &amp; Drive
+                  {isReconnect ? (
+                    <HardDrive className="w-5 h-5" />
+                  ) : (
+                    <span className="w-6 h-6 rounded-full bg-white text-[#0F5C4C] font-extrabold text-sm flex items-center justify-center">
+                      G
+                    </span>
+                  )}
+                  {isReconnect ? 'Reconnect Google Drive' : 'Continue with Google & Drive'}
                 </>
               )}
             </button>
 
-            <button
-              type="button"
-              onClick={onContinueLocal}
-              disabled={loading}
-              className="w-full min-h-[48px] px-5 py-2.5 rounded-2xl bg-white dark:bg-[#192320] hover:bg-[#EFE8DD] dark:hover:bg-[#22302B] text-[#1A2421] dark:text-[#F4F1EA] border border-[#1A2421]/12 dark:border-white/12 font-semibold text-sm flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60 cursor-pointer"
-            >
-              <Smartphone className="w-4 h-4 text-[#0F5C4C] dark:text-[#5FD1B6]" />
-              Use free on this device (No sign-in)
-            </button>
+            {isReconnect && onSignOut && (
+              <button
+                type="button"
+                onClick={onSignOut}
+                disabled={loading}
+                className="w-full min-h-[46px] px-5 py-2.5 rounded-2xl bg-white dark:bg-[#192320] hover:bg-[#EFE8DD] dark:hover:bg-[#22302B] text-[#1A2421] dark:text-[#F4F1EA] border border-[#1A2421]/12 dark:border-white/12 font-semibold text-sm flex items-center justify-center gap-2 transition-colors disabled:opacity-60 cursor-pointer"
+              >
+                <LogOut className="w-4 h-4 text-[#5C6B66] dark:text-[#A3B3AE]" />
+                Sign out / Switch account
+              </button>
+            )}
           </div>
+
+          <p className="mt-3 text-xs text-[#5C6B66] dark:text-[#A3B3AE] leading-relaxed">
+            Google Drive permission is required to use Shopping Hisab. Check the Google Drive box when prompted.
+          </p>
 
           {error && (
             <div
@@ -124,10 +152,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             >
               {error.includes('access_denied') || error.includes('403') ? (
                 <>
-                  <p className="font-bold">Google Sign-In needs consent approval (Error 403)</p>
+                  <p className="font-bold">Google Drive approval needed (Error 403)</p>
                   <p className="text-xs leading-relaxed">
-                    Google OAuth is awaiting tester approval or Production publishing. You can still tap{' '}
-                    <strong>Use free on this device</strong> right now and sync to Google Drive later.
+                    Please tap <strong>Continue with Google &amp; Drive</strong> again and allow the Google Drive permission checkbox to continue.
                   </p>
                 </>
               ) : (
@@ -157,7 +184,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           <div className="mt-7 flex flex-wrap items-center justify-between gap-2 text-xs text-[#5C6B66] dark:text-[#A3B3AE]">
             <span className="inline-flex items-center gap-1.5">
               <ShieldCheck className="w-4 h-4 text-[#0F5C4C] dark:text-[#5FD1B6] shrink-0" />
-              Private to your own Google Drive
+              Only accesses files created by this app
             </span>
             <div className="flex items-center gap-3">
               <button

@@ -52,7 +52,7 @@ export default {
 
       const cfg = {
         apiKey: env.GEMINI_API_KEY,
-        model: env.GEMINI_MODEL || 'gemini-2.5-flash',
+        model: env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
       };
 
       if (url.pathname === '/api/ai/parse-items') {
