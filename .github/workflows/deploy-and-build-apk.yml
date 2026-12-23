@@ -85,7 +85,7 @@ jobs:
 
       - uses: android-actions/setup-android@v3
         with:
-          packages: 'platforms;android-34 build-tools;34.0.0 platform-tools cmdline-tools;latest'
+          packages: 'platforms;android-34 platforms;android-35 platforms;android-36 build-tools;34.0.0 build-tools;35.0.0 build-tools;36.1.0 platform-tools cmdline-tools;latest'
 
       - uses: actions/setup-node@v4
         with:
@@ -144,16 +144,46 @@ jobs:
         env:
           KS_PASS: ${{ steps.prep.outputs.ks_pass }}
           K_PASS: ${{ steps.prep.outputs.k_pass }}
+          BUBBLEWRAP_KEYSTORE_PASSWORD: ${{ steps.prep.outputs.ks_pass }}
+          BUBBLEWRAP_KEY_PASSWORD: ${{ steps.prep.outputs.k_pass }}
         run: |
+          SDK_PATH="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          if [ -z "$SDK_PATH" ] || [ ! -d "$SDK_PATH" ]; then
+            echo "Android SDK directory was not found: ${SDK_PATH:-<unset>}" >&2
+            exit 1
+          fi
+          SDKMANAGER=$(find "$SDK_PATH/cmdline-tools" -path '*/bin/sdkmanager' -type f -perm -111 | sort -V | tail -n 1)
+          if [ -z "$SDKMANAGER" ]; then
+            echo "Android sdkmanager was not found under $SDK_PATH/cmdline-tools" >&2
+            exit 1
+          fi
+          mkdir -p "$SDK_PATH/bin"
+          ln -sfn "$SDKMANAGER" "$SDK_PATH/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null
+          "$SDKMANAGER" \
+            "platforms;android-34" \
+            "platforms;android-35" \
+            "platforms;android-36" \
+            "build-tools;34.0.0" \
+            "build-tools;35.0.0" \
+            "build-tools;36.1.0" \
+            "platform-tools"
+
           mkdir -p ~/.bubblewrap
           cat <<EOF > ~/.bubblewrap/config.json
           {
             "jdkPath": "$JAVA_HOME",
-            "androidSdkPath": "$ANDROID_HOME"
+            "androidSdkPath": "$SDK_PATH"
           }
           EOF
-          yes | npx bubblewrap update --skipVersionUpgrade || true
-          printf "%s\n%s\n" "$KS_PASS" "$K_PASS" | npx bubblewrap build --skipPwaValidation
+          test -d "$SDK_PATH/platform-tools"
+          test -d "$SDK_PATH/build-tools/34.0.0"
+          test -d "$SDK_PATH/platforms/android-34"
+          test -d "$SDK_PATH/build-tools/36.1.0"
+          test -d "$SDK_PATH/bin"
+
+          npx bubblewrap update --skipVersionUpgrade --skipPwaValidation
+          npx bubblewrap build --skipPwaValidation
 
       - name: Generate assetlinks.json & summary
         env:
