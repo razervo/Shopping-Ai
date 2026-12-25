@@ -2,10 +2,12 @@ import React, { useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  ChevronDown,
   ChevronRight,
-  Download,
+  ChevronUp,
   Plus,
   ReceiptText,
+  ScanSearch,
   Share2,
   ShoppingBasket,
   TrendingDown,
@@ -93,6 +95,7 @@ interface HomeViewProps {
   onAddWhatsAppContact?: (input: { name: string; phone: string }) => void;
   onDeleteWhatsAppContact?: (id: string) => void;
   onNotify?: (msg: string) => void;
+  onOpenProductLens?: () => void;
 }
 
 export const HomeView: React.FC<HomeViewProps> = ({
@@ -119,6 +122,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onAddWhatsAppContact,
   onDeleteWhatsAppContact,
   onNotify,
+  onOpenProductLens,
 }) => {
   const [quickItem, setQuickItem] = useState('');
   const [quickQty, setQuickQty] = useState('1');
@@ -198,8 +202,63 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const ringCircumference = 2 * Math.PI * ringRadius;
   const ringOffset = ringCircumference - (budgetPct / 100) * ringCircumference;
 
+  // Randomly cycling feature banner state
+  const [featureIndex, setFeatureIndex] = useState(0);
+  const [showStickyNote, setShowStickyNote] = useState(false);
+
+  const featuresList = [
+    { title: '✦ Smart WhatsApp Sharing', desc: 'Send formatted grocery lists and PNG cards directly to family or vendors.' },
+    { title: '✦ Multi-Format Exports', desc: 'Download executive PDFs, multi-sheet Excel (.xlsx) workbooks, and UTF-8 CSVs.' },
+    { title: '✦ Local Market Price Insights', desc: 'Compare prices across local shops with auto-scrambled market insights in ₹.' },
+    { title: '✦ Smart Receipt OCR Scanner', desc: 'Attach bills, scan receipts, and auto-validate item totals and taxes instantly.' },
+    { title: '✦ Seamless Google Drive Sync', desc: 'Secure cloud backups that restore your grocery history across devices and TWA launches.' },
+  ];
+
+  React.useEffect(() => {
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (prefersReduced) return;
+    const timer = window.setInterval(() => {
+      setFeatureIndex((prev) => {
+        let next = Math.floor(Math.random() * featuresList.length);
+        if (next === prev) next = (prev + 1) % featuresList.length;
+        return next;
+      });
+    }, 4500);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const currentFeature = featuresList[featureIndex];
+
   return (
-    <div className="space-y-6 sm-fade-up">
+    <div className="space-y-5 pb-24 lg:pb-8 sm-fade-up">
+      {/* Randomly animated feature highlight card */}
+      <div className="rounded-2xl bg-[#0A5C48]/10 dark:bg-[#5FD1B6]/10 border border-[#0A5C48]/25 dark:border-[#5FD1B6]/25 p-4 flex items-center justify-between gap-3">
+        <div key={featureIndex} className="min-w-0 space-y-0.5 sm-feature-pop">
+          <p className="text-xs font-extrabold text-[#0A5C48] dark:text-[#5FD1B6]">
+            {currentFeature.title}
+          </p>
+          <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] leading-snug">
+            {currentFeature.desc}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() =>
+            setFeatureIndex((prev) => {
+              let next = Math.floor(Math.random() * featuresList.length);
+              if (next === prev) next = (prev + 1) % featuresList.length;
+              return next;
+            })
+          }
+          className="min-h-[36px] px-3 rounded-xl bg-white dark:bg-[#151C25] text-xs font-bold text-[#0A5C48] dark:text-[#5FD1B6] shadow-xs cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+        >
+          Next tip
+        </button>
+      </div>
+
       {/* Simple greeting */}
       <div>
         <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-[#111827] dark:text-[#F3F6FA]">
@@ -244,16 +303,29 @@ export const HomeView: React.FC<HomeViewProps> = ({
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={onStartOrContinueTrip}
-            className={`min-h-[50px] px-6 rounded-xl bg-white text-[#0A5C48] hover:bg-[#F1F5F9] text-sm font-extrabold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer transition-all ${
-              coachTipStep === 1 ? 'ring-4 ring-[#FFD166]/80 ring-offset-2 ring-offset-[#084C3B]' : ''
-            }`}
-          >
-            {activeSession ? 'Continue Your Shopping Trip' : 'Start a Shopping Trip'}
-            <ArrowRight className="w-4 h-4" />
-          </button>
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 shrink-0">
+            {onOpenProductLens && (
+              <button
+                type="button"
+                onClick={onOpenProductLens}
+                className="min-h-[50px] px-4 rounded-xl bg-sky-500/25 hover:bg-sky-500/35 border border-sky-200/40 text-white text-sm font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                title="Scan a product pack or MRP tag"
+              >
+                <ScanSearch className="w-4 h-4" />
+                <span>Lens</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onStartOrContinueTrip}
+              className={`min-h-[50px] px-6 rounded-xl bg-white text-[#0A5C48] hover:bg-[#F1F5F9] text-sm font-extrabold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer transition-all ${
+                coachTipStep === 1 ? 'ring-4 ring-[#FFD166]/80 ring-offset-2 ring-offset-[#084C3B]' : ''
+              }`}
+            >
+              {activeSession ? 'Continue Your Shopping Trip' : 'Start a Shopping Trip'}
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       </section>
 
@@ -274,7 +346,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       {/* Focused Summary Grid: Monthly spending, Estimated vs Actual, Pending Work */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-stretch">
         {/* Monthly spending */}
-        <div className="super-card rounded-3xl p-5 flex items-center justify-between gap-4">
+        <div className="super-card rounded-3xl p-5 h-full min-h-[124px] flex items-center justify-between gap-4">
           <div className="min-w-0">
             <p className="text-xs font-semibold text-[#5B6472] dark:text-[#9CA7B5]">
               {monthName} spending
@@ -310,7 +382,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </div>
 
         {/* Estimated vs Actual */}
-        <div className="super-card rounded-3xl p-5 flex flex-col justify-between">
+        <div className="super-card rounded-3xl p-5 h-full min-h-[124px] flex flex-col justify-between">
           <div className="flex items-center justify-between gap-2">
             <p className="text-xs font-semibold text-[#5B6472] dark:text-[#9CA7B5]">
               Estimated vs actual
@@ -339,7 +411,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <button
           type="button"
           onClick={onStartOrContinueTrip}
-          className={`rounded-3xl p-5 flex flex-col justify-between text-left cursor-pointer transition-shadow hover:shadow-md ${
+          className={`rounded-3xl p-5 h-full min-h-[124px] flex flex-col justify-between text-left cursor-pointer transition-shadow hover:shadow-md ${
             mismatchedBills > 0
               ? STATUS_TONE_CLASSES.error.surface
               : totalPendingTasks > 0
@@ -394,21 +466,33 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </button>
       </div>
 
-      {/* Quick Low-Stock Running low note — Warm Amber Sticky-Note Card */}
+      {/* Quick Low-Stock Running low note — Warm Amber Sticky-Note Card (collapsed by default) */}
       {onAddPantryItem && (
         <section className="rounded-3xl overflow-hidden bg-gradient-to-b from-[#FFFBEB] to-[#FEF5D1] dark:from-[#241D12] dark:to-[#1B160F] border border-amber-300/75 dark:border-amber-500/30 shadow-sm">
-          {/* Top sticky-note ribbon */}
-          <div className="px-5 sm:px-6 py-2.5 bg-amber-300/65 dark:bg-amber-500/25 border-b border-amber-300/70 dark:border-amber-400/25 flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-extrabold tracking-tight text-amber-950 dark:text-amber-200">
-              Kitchen sticky note
+          {/* Top sticky-note ribbon toggle */}
+          <button
+            type="button"
+            onClick={() => setShowStickyNote((v) => !v)}
+            aria-expanded={showStickyNote}
+            className="w-full px-5 sm:px-6 py-3 bg-amber-300/65 dark:bg-amber-500/25 border-b border-amber-300/70 dark:border-amber-400/25 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-amber-300/80 dark:hover:bg-amber-500/30 transition-colors"
+          >
+            <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span className="text-xs font-extrabold tracking-tight text-amber-950 dark:text-amber-200">
+                Kitchen sticky note
+              </span>
+              <span className="text-[11px] font-semibold text-amber-900/85 dark:text-amber-200/85 tabular-nums">
+                {sortedNotes.length > 0
+                  ? `${sortedNotes.length} noted${urgentNoteCount > 0 ? ` · ${urgentNoteCount} urgent` : ''}${countdownLabel ? ` · ${countdownLabel}` : ''}`
+                  : countdownLabel || 'Quick pantry reminder'}
+              </span>
+            </div>
+            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-950 dark:text-amber-100 shrink-0">
+              {showStickyNote ? 'Collapse' : 'Open'}
+              {showStickyNote ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
             </span>
-            <span className="text-[11px] font-semibold text-amber-900/85 dark:text-amber-200/85 tabular-nums">
-              {sortedNotes.length > 0
-                ? `${sortedNotes.length} noted${urgentNoteCount > 0 ? ` · ${urgentNoteCount} urgent` : ''}${countdownLabel ? ` · ${countdownLabel}` : ''}`
-                : countdownLabel || 'Quick pantry reminder'}
-            </span>
-          </div>
+          </button>
 
+          {showStickyNote && (
           <div className="p-5 sm:p-6 space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
@@ -426,11 +510,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setShareOpen(true)}
-                    className="min-h-[42px] px-3.5 rounded-xl bg-white/90 dark:bg-[#120F0A] hover:bg-white dark:hover:bg-[#2C2315] border border-amber-300/70 dark:border-amber-500/30 text-amber-950 dark:text-amber-100 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+                    aria-label="Share or download running low note"
+                    title="Share & download note"
+                    className="min-h-[40px] min-w-[40px] px-2.5 sm:px-3.5 rounded-xl bg-white/90 dark:bg-[#120F0A] hover:bg-white dark:hover:bg-[#2C2315] border border-amber-300/70 dark:border-amber-500/30 text-amber-950 dark:text-amber-100 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
                   >
-                    <Share2 className="w-3.5 h-3.5 text-amber-700 dark:text-amber-300 shrink-0" />
-                    <span>Share &amp; Download</span>
-                    <Download className="w-3.5 h-3.5 text-amber-700 dark:text-amber-300 shrink-0" />
+                    <Share2 className="w-4 h-4 text-amber-700 dark:text-amber-300 shrink-0" />
+                    <span className="hidden sm:inline">Share</span>
                   </button>
                 )}
                 {sortedNotes.length > 0 && onMovePantryQueueToTrip && (
@@ -662,6 +747,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </div>
             )}
           </div>
+          )}
         </section>
       )}
 

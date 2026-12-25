@@ -7,8 +7,20 @@ const HEADERS = {
   'X-Requested-With': 'ShoppingHisab',
 };
 
-async function postJson<T>(url: string, body: unknown, timeoutMs = 25_000): Promise<T> {
+async function postJson<T>(
+  url: string,
+  body: unknown,
+  timeoutMs = 25_000,
+  externalSignal?: AbortSignal,
+): Promise<T> {
   const controller = new AbortController();
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(url, {
@@ -24,11 +36,15 @@ async function postJson<T>(url: string, body: unknown, timeoutMs = 25_000): Prom
     return data;
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
+      if (externalSignal?.aborted) throw err;
       throw new Error('Request timed out. Please try again or use past prices.');
     }
     throw err;
   } finally {
     clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
   }
 }
 
@@ -196,4 +212,167 @@ export async function compareBasketBaselineWithAI(
   location?: { state?: string; district?: string; locality?: string; postalCode?: string },
 ): Promise<CompareBasketResponse> {
   return postJson<CompareBasketResponse>('/api/ai/compare-prices', { items, location });
+}
+
+export type OnlineStoreName =
+  | 'BigBasket'
+  | 'Blinkit'
+  | 'Zepto'
+  | 'JioMart'
+  | 'Amazon Fresh';
+
+export interface OnlineStoreQuote {
+  store: OnlineStoreName;
+  unitPrice: number;
+  totalPrice: number;
+  packNote: string;
+  url: string;
+}
+
+export interface OnlineItemComparison {
+  id: string;
+  bestStore: OnlineStoreName | null;
+  bestUnitPrice: number | null;
+  bestTotalPrice: number | null;
+  bestUrl: string | null;
+  stores: OnlineStoreQuote[];
+  note: string;
+}
+
+export interface CitationSource {
+  url: string;
+  title?: string;
+}
+
+export interface OnlinePricesResponse {
+  regionLabel: string;
+  checkedAt: number;
+  items: OnlineItemComparison[];
+  sources: CitationSource[];
+}
+
+export interface OnlinePriceRequestItem extends EstimateRequestItem {
+  brand?: string;
+}
+
+export async function fetchOnlinePrices(
+  items: OnlinePriceRequestItem[],
+  location?: { state?: string; district?: string; locality?: string; postalCode?: string },
+  signal?: AbortSignal,
+): Promise<OnlinePricesResponse> {
+  return postJson<OnlinePricesResponse>(
+    '/api/ai/online-prices',
+    { items, location },
+    45_000,
+    signal,
+  );
+}
+
+export interface NearbyPlace {
+  name: string;
+  category?: string;
+  address?: string;
+  distanceMeters?: number | null;
+  url: string;
+  osmUrl?: string;
+  reviewSnippets: string[];
+}
+
+export interface LocalMandiRate {
+  id: string;
+  unitPrice: number;
+  lowUnitPrice: number;
+  highUnitPrice: number;
+  sourceLabel: string;
+  note: string;
+}
+
+export interface LocalRatesResponse {
+  source?: 'free_osm';
+  regionLabel: string;
+  checkedAt: number;
+  marketSummary: string;
+  places: NearbyPlace[];
+  rates: LocalMandiRate[];
+  sources: CitationSource[];
+  warnings: string[];
+}
+
+export async function fetchLocalRates(
+  items: EstimateRequestItem[],
+  location: {
+    state?: string;
+    district?: string;
+    locality?: string;
+    postalCode?: string;
+    latitude?: number;
+    longitude?: number;
+  },
+  options?: { includeLiveMandi?: boolean; signal?: AbortSignal },
+): Promise<LocalRatesResponse> {
+  return postJson<LocalRatesResponse>(
+    '/api/ai/local-rates',
+    {
+      items,
+      location,
+      includeLiveMandi: Boolean(options?.includeLiveMandi),
+    },
+    45_000,
+    options?.signal,
+  );
+}
+
+export interface HelpChatMessage {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
+export interface HelpChatContext {
+  tab?: string;
+  stage?: number;
+  itemCount?: number;
+  billCount?: number;
+  pendingCount?: number;
+  incompleteCount?: number;
+}
+
+export async function askHelpAgent(
+  messages: HelpChatMessage[],
+  context?: HelpChatContext,
+  signal?: AbortSignal,
+): Promise<{ reply: string }> {
+  return postJson<{ reply: string }>(
+    '/api/ai/help-chat',
+    { messages, context },
+    25_000,
+    signal,
+  );
+}
+
+export interface ScannedProductResult {
+  readable: boolean;
+  name: string;
+  brand: string;
+  variant: string;
+  quantity: number;
+  unit: string;
+  mrp: number;
+  shelfPrice: number;
+  category: string;
+  searchQuery: string;
+  confidenceNote: string;
+  warnings: string[];
+}
+
+export async function scanProductWithAI(
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp',
+  base64Data: string,
+  signal?: AbortSignal,
+): Promise<ScannedProductResult> {
+  return postJson<ScannedProductResult>(
+    '/api/ai/scan-product',
+    { mimeType, base64Data },
+    24_000,
+    signal,
+  );
 }

@@ -6,9 +6,13 @@ import { fileURLToPath } from 'url';
 import {
   handleComparePrices,
   handleEstimatePrices,
+  handleHelpChat,
+  handleLocalRates,
+  handleOnlinePrices,
   handleParseItems,
   handleScanBill,
   handleScanList,
+  handleScanProduct,
 } from './src/lib/aiHandlers';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -51,7 +55,9 @@ function requireAppHeader(req: Request, res: Response, next: NextFunction) {
 function getAiConfig() {
   return {
     apiKey: process.env.GEMINI_API_KEY,
+    nvidiaApiKey: process.env.NVDIA_API_KEY || process.env.NVIDIA_API_KEY,
     model: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
+    groundedModel: process.env.GEMINI_GROUNDED_MODEL || 'gemini-3.5-flash-lite',
     userAgent: 'aistudio-build',
   };
 }
@@ -82,6 +88,26 @@ app.post('/api/ai/scan-list', aiRateLimit, requireAppHeader, async (req: Request
 
 app.post('/api/ai/compare-prices', aiRateLimit, requireAppHeader, async (req: Request, res: Response) => {
   const result = await handleComparePrices(req.body, getAiConfig());
+  res.status(result.status).json(result.body);
+});
+
+app.post('/api/ai/online-prices', aiRateLimit, requireAppHeader, async (req: Request, res: Response) => {
+  const result = await handleOnlinePrices(req.body, getAiConfig());
+  res.status(result.status).json(result.body);
+});
+
+app.post('/api/ai/local-rates', aiRateLimit, requireAppHeader, async (req: Request, res: Response) => {
+  const result = await handleLocalRates(req.body, getAiConfig());
+  res.status(result.status).json(result.body);
+});
+
+app.post('/api/ai/help-chat', aiRateLimit, requireAppHeader, async (req: Request, res: Response) => {
+  const result = await handleHelpChat(req.body, getAiConfig());
+  res.status(result.status).json(result.body);
+});
+
+app.post('/api/ai/scan-product', aiRateLimit, requireAppHeader, async (req: Request, res: Response) => {
+  const result = await handleScanProduct(req.body, getAiConfig());
   res.status(result.status).json(result.body);
 });
 

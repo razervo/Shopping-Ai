@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
-import { WifiOff, Loader2, HardDrive, RotateCcw } from 'lucide-react';
+import { WifiOff, Loader2, HardDrive, RotateCcw, ChevronDown, ChevronUp, AlertCircle } from 'lucide-react';
 import {
   type ActualPurchase,
   type Bill,
@@ -59,6 +59,12 @@ import {
 import { clearAllLocalDrafts, deleteLocalReceiptImage } from './lib/storage';
 import { makeItemKey, makeSafeId, normalizePrice, todayISO } from './lib/units';
 import { isProfileSetupComplete, isBillExcluded } from './lib/validation';
+import {
+  pushTabHistory,
+  registerTabNavigation,
+  replaceTabHistory,
+  useBackButtonLayer,
+} from './lib/navigation';
 import { AuthScreen } from './components/AuthScreen';
 import { BottomNav } from './components/BottomNav';
 import { HomeView } from './components/HomeView';
@@ -72,14 +78,31 @@ import { BillScannerModal, type SaveBillPayload } from './components/BillScanner
 import { BillCrossCheckSheet } from './components/BillCrossCheckSheet';
 import { DeleteTripModal } from './components/DeleteTripModal';
 import { PrivacyTermsModal } from './components/PrivacyTermsModal';
+import { HelpChatAgent } from './components/HelpChatAgent';
+import { ProductLensModal, type LensProductActionPayload } from './components/ProductLensModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { BrandLogo, BrandWordmark } from './components/BrandLogo';
 import { validateSavedBillMath } from './lib/billMath';
 import {
   buildBillCrossCheck,
   convertQuantityBetweenUnits,
+  findRepeatedTripItem,
+  matchBillLineToItem,
+  previewCombinedQuantity,
   type CrossCheckDecision,
 } from './lib/billCrossCheck';
+import {
+  DEFAULT_APP_PREFERENCES,
+  loadAppPreferences,
+  saveAppPreferences,
+  type AppPreferences,
+} from './lib/appPreferences';
+import {
+  loadTrashedTrips,
+  saveTrashedTrips,
+  wrapDeletedTripForTrash,
+  type TrashedTripSnapshot,
+} from './lib/tripTrash';
 
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
@@ -114,6 +137,9 @@ export default function App() {
   const [driveLastSyncMs, setDriveLastSyncMs] = useState(0);
   const [pendingDriveSync, setPendingDriveSync] = useState(false);
   const [driveError, setDriveError] = useState<string | null>(null);
+  const [showDriveDiagnostics, setShowDriveDiagnostics] = useState(false);
+  const [reconnectBannerDismissed, setReconnectBannerDismissed] = useState(false);
+  const lastResumeSyncRef = useRef<number>(0);
 
   const [legalModalTab, setLegalModalTab] = useState<'privacy' | 'terms' | null>(() => {
     if (typeof window === 'undefined') return null;
@@ -126,13 +152,19 @@ export default function App() {
   const [aiSheetMode, setAiSheetMode] = useState<'bulk' | 'voice' | 'scan'>('bulk');
   const [aiSheetListId, setAiSheetListId] = useState('');
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [productLensOpen, setProductLensOpen] = useState(false);
   const [editingBill, setEditingBill] = useState<Bill | null>(null);
   const [crossCheckBill, setCrossCheckBill] = useState<Bill | null>(null);
   const [crossCheckQueue, setCrossCheckQueue] = useState<Bill[]>([]);
   const [historySelectedSession, setHistorySelectedSession] = useState<ShoppingSession | null>(null);
   const [deleteTripTarget, setDeleteTripTarget] = useState<ShoppingSession | null>(null);
-  const [recentlyDeletedTrips, setRecentlyDeletedTrips] = useState<DeletedTripSnapshot[]>([]);
-  const [undoDeleteSnapshot, setUndoDeleteSnapshot] = useState<DeletedTripSnapshot | null>(null);
+  const [recentlyDeletedTrips, setRecentlyDeletedTrips] = useState<TrashedTripSnapshot[]>([]);
+  const [undoDeleteSnapshot, setUndoDeleteSnapshot] = useState<TrashedTripSnapshot | null>(null);
+  const [appPreferences, setAppPreferences] = useState<AppPreferences>(() => ({
+    ...DEFAULT_APP_PREFERENCES,
+  }));
+  const appPrefsRef = useRef<AppPreferences>(appPreferences);
+  appPrefsRef.current = appPreferences;
   const [authSwitching, setAuthSwitching] = useState(false);
   const COACH_TIPS_KEY = 'bachatbasket_coach_tips_done';
   const [coachTipStep, setCoachTipStep] = useState<number | null>(() => {
@@ -177,7 +209,8 @@ export default function App() {
 
   const activeUid = user?.uid || (isGuestMode ? GUEST_USER_UID : null);
 
-  const showToast = useCallback((msg: string, undoSnapshot?: DeletedTripSnapshot) => {
+  const showToast = useCallback((msg: string, undoSnapshot?: TrashedTripSnapshot) => {
+    if (!undoSnapshot && !appPrefsRef.current.showToastAlerts) return;
     setToast(msg);
     setUndoDeleteSnapshot(undoSnapshot || null);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
@@ -270,24 +303,46 @@ export default function App() {
     }
   }, [profile?.theme]);
 
-  // Android back-navigation support
+  // Coordinated Android / TWA & browser Back-navigation (tabs + LIFO overlay stack)
   useEffect(() => {
-    const handlePop = () => {
-      if (scannerOpen) {
-        setScannerOpen(false);
-      } else if (aiSheetOpen) {
-        setAiSheetOpen(false);
-      } else if (activeTab !== 'home') {
-        setActiveTab('home');
+    return registerTabNavigation(activeTab, (tab) => {
+      setActiveTab(tab);
+    });
+  }, [activeTab]);
+
+  useBackButtonLayer(aiSheetOpen, () => setAiSheetOpen(false), 'ai-entry');
+  useBackButtonLayer(
+    scannerOpen,
+    () => {
+      setScannerOpen(false);
+      setEditingBill(null);
+    },
+    'scanner',
+  );
+  useBackButtonLayer(Boolean(legalModalTab), () => setLegalModalTab(null), 'legal');
+  useBackButtonLayer(Boolean(deleteTripTarget), () => setDeleteTripTarget(null), 'delete-trip');
+  useBackButtonLayer(Boolean(crossCheckBill), () => setCrossCheckBill(null), 'cross-check');
+
+  // Guard TWA / tab resume from triggering repeated external sync/auth loops
+  useEffect(() => {
+    const handleResume = () => {
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastResumeSyncRef.current < 60_000) return;
+      lastResumeSyncRef.current = now;
+      if (getCachedDriveToken()) {
+        setDriveConnected(true);
+        setDriveTokenExpired(false);
+        setReconnectBannerDismissed(false);
       }
     };
-    window.addEventListener('popstate', handlePop);
-    return () => window.removeEventListener('popstate', handlePop);
-  }, [scannerOpen, aiSheetOpen, activeTab]);
+    document.addEventListener('visibilitychange', handleResume);
+    return () => document.removeEventListener('visibilitychange', handleResume);
+  }, []);
 
   const navigateTab = (tab: NavTab) => {
     if (tab !== activeTab) {
-      window.history.pushState({ tab }, '');
+      pushTabHistory(tab);
       setActiveTab(tab);
     }
   };
@@ -760,6 +815,34 @@ export default function App() {
     }
   }, [authReady, user, isGuestMode, loadWorkspace, clearWorkspaceState]);
 
+  // Load persistent per-user App Preferences & 30-day Trash bin
+  const appliedLandingUidRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!activeUid) {
+      appliedLandingUidRef.current = null;
+      return;
+    }
+    const loadedPrefs = loadAppPreferences(activeUid);
+    setAppPreferences(loadedPrefs);
+    appPrefsRef.current = loadedPrefs;
+    setRecentlyDeletedTrips(loadTrashedTrips(activeUid));
+    if (appliedLandingUidRef.current !== activeUid) {
+      appliedLandingUidRef.current = activeUid;
+      if (loadedPrefs.defaultLandingTab && loadedPrefs.defaultLandingTab !== 'home') {
+        setActiveTab(loadedPrefs.defaultLandingTab);
+      }
+    }
+  }, [activeUid]);
+
+  const handleUpdateAppPreferences = useCallback(
+    (next: AppPreferences) => {
+      setAppPreferences(next);
+      appPrefsRef.current = next;
+      saveAppPreferences(activeUid, next);
+    },
+    [activeUid],
+  );
+
   // Keep Drive connection status synced with in-memory token expiry
   useEffect(() => {
     if (!user) {
@@ -797,6 +880,7 @@ export default function App() {
     setCoachTipStep((prev) => {
       if (prev === null) return null;
       if (prev === 1) {
+        replaceTabHistory('shopping');
         setActiveTab('shopping');
         return 2;
       }
@@ -828,6 +912,7 @@ export default function App() {
       // ignore storage errors
     }
     setCoachTipStep(1);
+    replaceTabHistory('home');
     setActiveTab('home');
   }, []);
 
@@ -1035,12 +1120,14 @@ export default function App() {
       setGuestModeSelected(false);
       setIsGuestMode(false);
       clearWorkspaceState(false);
+      replaceTabHistory('home');
       setActiveTab('home');
       return;
     }
     clearWorkspaceState(true);
     setAuthError(null);
     await signOut(auth);
+    replaceTabHistory('home');
     setActiveTab('home');
   };
 
@@ -1051,6 +1138,7 @@ export default function App() {
     try {
       clearWorkspaceState(true);
       await signOut(auth);
+      replaceTabHistory('home');
       setActiveTab('home');
       googleProvider.setCustomParameters({ prompt: 'consent select_account' });
       const result = await signInWithPopup(auth, googleProvider);
@@ -1096,7 +1184,8 @@ export default function App() {
     setDriveBusy(true);
     setDriveError(null);
     try {
-      const { accessToken, email } = await connectGoogleDrive();
+      const loginHint = user.email || stateRef.current.profile?.driveAccountEmail || undefined;
+      const { accessToken, email } = await connectGoogleDrive(loginHint);
       const folderId = await ensureShoppingHisabFolder(accessToken, profile?.driveFolderId);
       const accountEmail = email || user.email || '';
       const nextProfile: UserProfile | null = stateRef.current.profile
@@ -1145,6 +1234,8 @@ export default function App() {
       }
       setDriveConnected(true);
       setDriveTokenExpired(false);
+      setReconnectBannerDismissed(false);
+      setShowDriveDiagnostics(false);
       await flushDriveSyncNow(user.uid, mergedSnap);
       showToast('Google Drive connected & synced');
     } catch (err) {
@@ -1475,6 +1566,7 @@ export default function App() {
     if (initialPurchase) {
       showToast(`Added extra item “${created.name}”`);
     }
+    return created;
   };
 
   const handleSaveBatchItems = async (
@@ -2060,6 +2152,108 @@ export default function App() {
     return receiptId;
   };
 
+  /**
+   * Deterministic cumulative sync from all active (non-excluded) bills on a session
+   * into ShoppingItem purchase totals. Prevents double-counting across repeated bill edits
+   * and uses the subtype-safe matcher so Refined Oil never collides with Mustard Oil.
+   */
+  const reconcileSessionBills = (params: {
+    sessionId: string;
+    allBills: Bill[];
+    allItems: ShoppingItem[];
+    autoLinkUnlinkedForBillId?: string;
+  }): { bills: Bill[]; items: ShoppingItem[]; updatedItemCount: number } => {
+    const { sessionId, allBills, allItems, autoLinkUnlinkedForBillId } = params;
+    const now = Date.now();
+    const session = stateRef.current.sessions.find((s) => s.id === sessionId);
+    const listIds = session?.selectedListIds?.length
+      ? new Set(session.selectedListIds)
+      : null;
+    const tripItems = allItems.filter((i) => !listIds || listIds.has(i.listId));
+
+    // Optionally auto-link high-confidence exact/alias lines on the edited bill
+    const nextBills = allBills.map((b) => {
+      if (b.id !== autoLinkUnlinkedForBillId || isBillExcluded(b)) return b;
+      const pendingSet = new Set(tripItems.filter((i) => i.status === 'pending').map((i) => i.id));
+      let changed = false;
+      const nextLines = (b.lineItems || []).map((li) => {
+        if (li.matchedItemId || !(li.name || '').trim()) return li;
+        const m = matchBillLineToItem(li, tripItems, pendingSet, {
+          brandAwareMatching: appPrefsRef.current.brandAwareMatching,
+        });
+        if (m.item && (m.confidence === 'exact' || m.confidence === 'alias')) {
+          changed = true;
+          return { ...li, matchedItemId: m.item.id };
+        }
+        return li;
+      });
+      return changed ? { ...b, lineItems: nextLines, updatedAt: now } : b;
+    });
+
+    const activeBills = nextBills.filter((b) => b.sessionId === sessionId && !isBillExcluded(b));
+    const aggByItemId = new Map<string, { qty: number; total: number; shops: Set<string>; billMatched: boolean }>();
+
+    for (const b of activeBills) {
+      for (const li of b.lineItems || []) {
+        if (!li.matchedItemId) continue;
+        const target = allItems.find((i) => i.id === li.matchedItemId);
+        if (!target) continue;
+        const rawQty = Math.max(0, Number(li.quantity) || 0);
+        const conv = convertQuantityBetweenUnits(rawQty, li.unit || 'piece', target.unit || 'piece');
+        const qtyToAdd = conv !== null ? conv : rawQty;
+        const lineTotal = Math.max(0, Number(li.totalPrice) || (Number(li.unitPrice) || 0) * rawQty);
+        const cur = aggByItemId.get(target.id) || {
+          qty: 0,
+          total: 0,
+          shops: new Set<string>(),
+          billMatched: true,
+        };
+        cur.qty += qtyToAdd;
+        cur.total += lineTotal;
+        if (b.shopName) cur.shops.add(b.shopName);
+        aggByItemId.set(target.id, cur);
+      }
+    }
+
+    let updatedItemCount = 0;
+    const nextItems = allItems.map((it) => {
+      const agg = aggByItemId.get(it.id);
+      if (!agg) return it;
+      const finalQty = Number(agg.qty.toFixed(3));
+      const finalTotal = Number(agg.total.toFixed(2));
+      const unitPrice = finalQty > 0 ? Number((finalTotal / finalQty).toFixed(2)) : finalTotal;
+      const plannedQty = Number(it.quantity) || 0;
+      const finalStatus: ItemStatus =
+        finalQty <= 0
+          ? it.status
+          : plannedQty > 0 && finalQty < plannedQty - 0.01 && !it.excludedFromEstimate
+          ? 'partial'
+          : 'purchased';
+      const nextShop = Array.from(agg.shops).join(', ') || it.shopName;
+      if (
+        it.status === finalStatus &&
+        Math.abs(it.actualQuantity - finalQty) < 0.001 &&
+        Math.abs(it.actualTotal - finalTotal) < 0.01 &&
+        it.shopName === nextShop
+      ) {
+        return it;
+      }
+      updatedItemCount += 1;
+      return {
+        ...it,
+        status: finalStatus,
+        actualQuantity: finalQty,
+        actualUnitPrice: unitPrice,
+        actualTotal: finalTotal,
+        shopName: nextShop,
+        sessionId,
+        updatedAt: now,
+      };
+    });
+
+    return { bills: nextBills, items: nextItems, updatedItemCount };
+  };
+
   const handleUpdateExistingBill = async (
     bill: Bill,
     patch: Partial<Bill>,
@@ -2067,21 +2261,41 @@ export default function App() {
   ) => {
     if (!activeUid) return;
     const updatedBill: Bill = { ...bill, ...patch, updatedAt: Date.now() };
+    const candidateBills = stateRef.current.bills.map((b) => (b.id === bill.id ? updatedBill : b));
+    const reconciled = reconcileSessionBills({
+      sessionId: updatedBill.sessionId,
+      allBills: candidateBills,
+      allItems: stateRef.current.items,
+      autoLinkUnlinkedForBillId: isBillExcluded(updatedBill) ? undefined : updatedBill.id,
+    });
     commitWorkspaceMutation({
-      bills: stateRef.current.bills.map((b) => (b.id === bill.id ? updatedBill : b)),
+      bills: reconciled.bills,
+      items: reconciled.items,
     });
 
-    if (applyMatches && updatedBill.lineItems && updatedBill.lineItems.length > 0 && !isBillExcluded(updatedBill)) {
-      setCrossCheckBill(updatedBill);
-      showToast(
-        patch.status === 'verified'
-          ? 'Bill verified — review item cross-check'
-          : 'Bill updated — review item cross-check',
+    const latestBill = reconciled.bills.find((b) => b.id === bill.id) || updatedBill;
+    if (applyMatches && latestBill.lineItems && latestBill.lineItems.length > 0 && !isBillExcluded(latestBill)) {
+      const session = stateRef.current.sessions.find((s) => s.id === latestBill.sessionId);
+      const listIds = session?.selectedListIds?.length ? new Set(session.selectedListIds) : null;
+      const tripItems = reconciled.items.filter((i) => !listIds || listIds.has(i.listId));
+      const otherBills = reconciled.bills.filter(
+        (b) => b.sessionId === latestBill.sessionId && b.id !== latestBill.id && !isBillExcluded(b),
       );
-      return;
+      const check = buildBillCrossCheck({ bill: latestBill, tripItems, otherSessionBills: otherBills });
+      if (check.needsAttentionCount > 0) {
+        setCrossCheckBill(latestBill);
+        showToast(
+          reconciled.updatedItemCount > 0
+            ? `Synced ${reconciled.updatedItemCount} item${reconciled.updatedItemCount === 1 ? '' : 's'} — review ${check.needsAttentionCount} remaining`
+            : `Bill updated — review ${check.needsAttentionCount} item${check.needsAttentionCount === 1 ? '' : 's'}`,
+        );
+        return;
+      }
     }
     showToast(
-      patch.status === 'verified'
+      reconciled.updatedItemCount > 0
+        ? `Bill updated & synced ${reconciled.updatedItemCount} purchase${reconciled.updatedItemCount === 1 ? '' : 's'}`
+        : patch.status === 'verified'
         ? 'Bill verified — Total OK'
         : 'Bill updated',
     );
@@ -2288,11 +2502,21 @@ export default function App() {
       mathDifference: math.difference,
       updatedAt: Date.now(),
     };
+    const candidateBills = stateRef.current.bills.map((b) => (b.id === bill.id ? { ...b, ...patch } : b));
+    const reconciled = reconcileSessionBills({
+      sessionId: bill.sessionId,
+      allBills: candidateBills,
+      allItems: stateRef.current.items,
+      autoLinkUnlinkedForBillId: bill.id,
+    });
     commitWorkspaceMutation({
-      bills: stateRef.current.bills.map((b) => (b.id === bill.id ? { ...b, ...patch } : b)),
+      bills: reconciled.bills,
+      items: reconciled.items,
     });
     showToast(
-      math.varianceLevel === 'minor'
+      reconciled.updatedItemCount > 0
+        ? `Bill verified & synced ${reconciled.updatedItemCount} purchase${reconciled.updatedItemCount === 1 ? '' : 's'}`
+        : math.varianceLevel === 'minor'
         ? `Bill verified (small diff ${math.difference > 0 ? '+' : ''}₹${math.difference.toFixed(2)} noted)`
         : 'Bill verified — Total OK',
     );
@@ -2312,12 +2536,21 @@ export default function App() {
         return;
       }
     }
-    commitWorkspaceMutation({
-      bills: stateRef.current.bills.map((b) =>
-        b.id === bill.id ? { ...b, ...patch, updatedAt: Date.now() } : b,
-      ),
+    const updatedBill = { ...bill, ...patch, updatedAt: Date.now() };
+    const candidateBills = stateRef.current.bills.map((b) => (b.id === bill.id ? updatedBill : b));
+    const reconciled = reconcileSessionBills({
+      sessionId: bill.sessionId,
+      allBills: candidateBills,
+      allItems: stateRef.current.items,
+      autoLinkUnlinkedForBillId: isBillExcluded(updatedBill) ? undefined : bill.id,
     });
-    if (patch.status) {
+    commitWorkspaceMutation({
+      bills: reconciled.bills,
+      items: reconciled.items,
+    });
+    if (reconciled.updatedItemCount > 0) {
+      showToast(`Bill updated & synced ${reconciled.updatedItemCount} purchase${reconciled.updatedItemCount === 1 ? '' : 's'}`);
+    } else if (patch.status) {
       showToast(`Bill updated to ${patch.status.replace('_', ' ')}`);
     } else {
       showToast('Bill inclusion updated');
@@ -2343,12 +2576,24 @@ export default function App() {
     >,
   ) => {
     if (!activeUid) return;
-    commitWorkspaceMutation({
-      bills: stateRef.current.bills.map((b) =>
-        b.id === bill.id ? { ...b, ...patch, updatedAt: Date.now() } : b,
-      ),
+    const candidateBills = stateRef.current.bills.map((b) =>
+      b.id === bill.id ? { ...b, ...patch, updatedAt: Date.now() } : b,
+    );
+    const reconciled = reconcileSessionBills({
+      sessionId: bill.sessionId,
+      allBills: candidateBills,
+      allItems: stateRef.current.items,
+      autoLinkUnlinkedForBillId: bill.id,
     });
-    showToast('Bill updated');
+    commitWorkspaceMutation({
+      bills: reconciled.bills,
+      items: reconciled.items,
+    });
+    showToast(
+      reconciled.updatedItemCount > 0
+        ? `Bill updated & synced ${reconciled.updatedItemCount} purchase${reconciled.updatedItemCount === 1 ? '' : 's'}`
+        : 'Bill updated',
+    );
   };
 
   const handleDeleteBill = async (bill: Bill) => {
@@ -2395,8 +2640,12 @@ export default function App() {
       }
     }
 
-    for (const rid of receiptIds) {
-      void deleteLocalReceiptImage(rid);
+    // Only delete local receipt photos immediately if user explicitly asked to delete Drive files too.
+    // Otherwise keep local photos intact so restoring from the 30-day Trash restores everything cleanly.
+    if (opts.deleteDriveFiles) {
+      for (const rid of receiptIds) {
+        void deleteLocalReceiptImage(rid);
+      }
     }
 
     const nextPurchasesMap = { ...purchasesBySessionRef.current };
@@ -2412,7 +2661,13 @@ export default function App() {
 
     if (selectedSessionId === target.id) setSelectedSessionId('');
     if (historySelectedSession?.id === target.id) setHistorySelectedSession(null);
-    setRecentlyDeletedTrips((prev) => [snapshot, ...prev].slice(0, 10));
+
+    const trashedSnapshot = wrapDeletedTripForTrash(snapshot);
+    setRecentlyDeletedTrips((prev) => {
+      const next = [trashedSnapshot, ...prev.filter((x) => x.session.id !== trashedSnapshot.session.id)].slice(0, 40);
+      saveTrashedTrips(activeUid, next);
+      return next;
+    });
 
     const driveNote = opts.deleteDriveFiles
       ? driveDeleteErrors > 0
@@ -2420,27 +2675,85 @@ export default function App() {
         : ' and opted-in Drive files removed'
       : tripBills.some((b) => Boolean(b.driveFileId))
       ? ' · Drive receipts kept safe'
-      : '';
+      : ' · Moved to 30-day Trash';
 
-    showToast(`Deleted "${target.title}"${driveNote}`, opts.deleteDriveFiles ? undefined : snapshot);
+    showToast(
+      `Deleted "${target.title}"${driveNote}`,
+      opts.deleteDriveFiles ? undefined : trashedSnapshot,
+    );
   };
 
-  const handleRestoreDeletedTrip = async (snapshot: DeletedTripSnapshot) => {
+  const handleRestoreDeletedTrip = async (snapshot: DeletedTripSnapshot | TrashedTripSnapshot) => {
     if (!activeUid) return;
+    // Preserve current open session so restoring never jumps the active trip
+    const currentOpenId =
+      selectedSessionId ||
+      stateRef.current.sessions.find((s) => s.status !== 'completed')?.id ||
+      '';
+    if (snapshot.session.status !== 'completed' && currentOpenId) {
+      setSelectedSessionId(currentOpenId);
+    }
+
     const nextPurchasesMap = {
       ...purchasesBySessionRef.current,
       ...(snapshot.purchases.length > 0 ? { [snapshot.session.id]: snapshot.purchases } : {}),
     };
+    const existingSessions = stateRef.current.sessions.filter((s) => s.id !== snapshot.session.id);
     commitWorkspaceMutation({
-      sessions: [snapshot.session, ...stateRef.current.sessions.filter((s) => s.id !== snapshot.session.id)],
-      bills: [...snapshot.bills, ...stateRef.current.bills],
-      estimateVersions: [...snapshot.estimateVersions, ...stateRef.current.estimateVersions],
-      priceHistory: [...snapshot.priceHistory, ...stateRef.current.priceHistory],
+      sessions: [...existingSessions, snapshot.session],
+      bills: [
+        ...stateRef.current.bills.filter((b) => !snapshot.bills.some((sb) => sb.id === b.id)),
+        ...snapshot.bills,
+      ],
+      estimateVersions: [
+        ...stateRef.current.estimateVersions.filter(
+          (ev) => !snapshot.estimateVersions.some((sev) => sev.id === ev.id),
+        ),
+        ...snapshot.estimateVersions,
+      ],
+      priceHistory: [
+        ...stateRef.current.priceHistory.filter(
+          (ph) => !snapshot.priceHistory.some((sph) => sph.id === ph.id),
+        ),
+        ...snapshot.priceHistory,
+      ],
       purchasesBySession: nextPurchasesMap,
     });
-    setRecentlyDeletedTrips((prev) => prev.filter((x) => x.session.id !== snapshot.session.id));
+    setRecentlyDeletedTrips((prev) => {
+      const next = prev.filter((x) => x.session.id !== snapshot.session.id);
+      saveTrashedTrips(activeUid, next);
+      return next;
+    });
     setUndoDeleteSnapshot((cur) => (cur?.session.id === snapshot.session.id ? null : cur));
     showToast(`Restored "${snapshot.session.title}"`);
+  };
+
+  const handlePermanentDeleteTrip = async (sessionId: string) => {
+    if (!activeUid) return;
+    const target = recentlyDeletedTrips.find((x) => x.session.id === sessionId);
+    if (target) {
+      for (const rid of target.receiptIds || []) {
+        void deleteLocalReceiptImage(rid);
+      }
+    }
+    setRecentlyDeletedTrips((prev) => {
+      const next = prev.filter((x) => x.session.id !== sessionId);
+      saveTrashedTrips(activeUid, next);
+      return next;
+    });
+    showToast(target ? `Permanently deleted "${target.session.title}"` : 'Deleted forever');
+  };
+
+  const handleEmptyTrash = async () => {
+    if (!activeUid) return;
+    for (const entry of recentlyDeletedTrips) {
+      for (const rid of entry.receiptIds || []) {
+        void deleteLocalReceiptImage(rid);
+      }
+    }
+    setRecentlyDeletedTrips([]);
+    saveTrashedTrips(activeUid, []);
+    showToast('Trash emptied');
   };
 
   const handleSaveSettings = async (
@@ -2497,7 +2810,7 @@ export default function App() {
   // Loading auth gate
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-gradient-to-b from-[#063B2F] via-[#03281F] to-[#01221B] flex flex-col items-center justify-center gap-4">
+      <div className="min-h-[100dvh] bg-gradient-to-b from-[#063B2F] via-[#03281F] to-[#01221B] flex flex-col items-center justify-center gap-4">
         <BrandLogo animated className="w-16 h-16" />
         <BrandWordmark tone="dark" size="lg" animatedSparkle showSlogan />
       </div>
@@ -2525,8 +2838,11 @@ export default function App() {
     );
   }
 
-  // Returning signed-in user whose ~1-hour Drive access token expired or is not active yet
-  if (!driveConnected || driveTokenExpired) {
+  // Only block with full-screen reconnect gate when user has no local workspace cached yet.
+  // Returning users with cached IDB data stay inside the app and see the glowing non-blocking reconnect banner.
+  const hasCachedWorkspace =
+    Boolean(profile?.postalCode) || lists.length > 0 || sessions.length > 0 || bills.length > 0;
+  if ((!driveConnected || driveTokenExpired) && !dataLoading && !hasCachedWorkspace) {
     return (
       <>
         <AuthScreen
@@ -2573,12 +2889,13 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-[#F4F6F9] dark:bg-[#0D1218] text-[#111827] dark:text-[#F3F6FA]">
+    <div className="min-h-[100dvh] bg-[#F4F6F9] dark:bg-[#0D1218] text-[#111827] dark:text-[#F3F6FA] overflow-x-hidden">
       <BottomNav
         activeTab={activeTab}
         onChange={navigateTab}
         pendingCount={pendingCount}
         hasActiveTrip={Boolean(activeSession)}
+        onOpenProductLens={() => setProductLensOpen(true)}
       />
 
       {/* Mobile compact header */}
@@ -2613,22 +2930,74 @@ export default function App() {
           </div>
         )}
 
-        {driveTokenExpired && !dataLoading && !isGuestMode && (
-          <div className="mb-4 px-4 py-3 rounded-2xl bg-white dark:bg-[#192320] border border-[#0F5C4C]/20 flex flex-wrap items-center justify-between gap-3 shadow-sm">
-            <div className="flex items-center gap-2.5 text-xs text-[#1A2421] dark:text-[#F4F1EA]">
-              <HardDrive className="w-4 h-4 text-[#0F5C4C] dark:text-[#5FD1B6] shrink-0" />
-              <span>
-                Reconnect Google Drive ({profile?.driveAccountEmail}) to sync your data &amp; receipts.
-              </span>
+        {driveTokenExpired && !dataLoading && !isGuestMode && !reconnectBannerDismissed && (
+          <div
+            role="status"
+            className="relative overflow-hidden mb-4 rounded-2xl bg-gradient-to-r from-[#FFF7ED] via-[#FFFFFF] to-[#FEF3C7] dark:from-[#261B12] dark:via-[#192028] dark:to-[#241E11] border-2 border-[#E05A16]/60 sm-reconnect-glow"
+          >
+            {/* Subtle animated flash sweep across banner */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-[#F2A93B]/35 to-transparent sm-reconnect-flash"
+            />
+            <div className="relative px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                <div className="w-9 h-9 rounded-xl bg-[#E05A16] text-white flex items-center justify-center shrink-0 shadow-sm">
+                  <HardDrive className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold text-[#111827] dark:text-[#F3F6FA] flex items-center gap-1.5">
+                    <AlertCircle className="w-3.5 h-3.5 text-[#E05A16] shrink-0" />
+                    Reconnect Google Drive
+                  </p>
+                  <p className="text-[11px] text-[#5B6472] dark:text-[#C5CFD9] mt-0.5 leading-snug">
+                    Cloud sync is paused. Your changes stay safe on this device until you reconnect.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowDriveDiagnostics((v) => !v)}
+                  aria-expanded={showDriveDiagnostics}
+                  className="min-h-[36px] px-2.5 rounded-xl bg-white/80 dark:bg-[#0D1218]/80 border border-[#111827]/10 dark:border-white/12 text-[11px] font-bold text-[#5B6472] dark:text-[#C5CFD9] inline-flex items-center gap-1 cursor-pointer"
+                >
+                  Details
+                  {showDriveDiagnostics ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleConnectDrive()}
+                  disabled={driveBusy}
+                  className="min-h-[36px] px-3.5 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 shadow-sm whitespace-nowrap"
+                >
+                  {driveBusy ? 'Connecting…' : 'Reconnect'}
+                </button>
+              </div>
             </div>
-            <button
-              type="button"
-              onClick={() => void handleConnectDrive()}
-              disabled={driveBusy}
-              className="min-h-[36px] px-3.5 rounded-xl bg-[#0F5C4C] hover:bg-[#0B463A] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
-            >
-              {driveBusy ? 'Connecting…' : 'Reconnect Drive'}
-            </button>
+            {showDriveDiagnostics && (
+              <div className="relative px-4 pb-3 pt-2 border-t border-[#E05A16]/20 text-[11px] text-[#5B6472] dark:text-[#C5CFD9] flex flex-wrap items-center justify-between gap-2 bg-white/55 dark:bg-[#0D1218]/40">
+                <div className="space-y-0.5">
+                  <p>
+                    <strong>Account:</strong> {profile?.driveAccountEmail || user.email || 'Not linked'}
+                  </p>
+                  <p>
+                    <strong>Status:</strong> Access token expired or paused · Local backup active
+                    {driveLastSyncMs > 0 ? ` · Last synced ${new Date(driveLastSyncMs).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}` : ''}
+                  </p>
+                  {driveError && (
+                    <p className="text-[#C24A0E] dark:text-[#FFB48C] font-semibold">{driveError}</p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setReconnectBannerDismissed(true)}
+                  className="text-[11px] font-bold underline hover:text-[#111827] dark:hover:text-white cursor-pointer"
+                >
+                  Dismiss for now
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -2649,6 +3018,7 @@ export default function App() {
                 completedSessions={completedSessions}
                 onStartOrContinueTrip={() => navigateTab('shopping')}
                 onOpenHistory={() => navigateTab('history')}
+                onOpenProductLens={() => setProductLensOpen(true)}
                 onOpenSession={(session) => {
                   setHistorySelectedSession(session);
                   navigateTab('history');
@@ -2824,6 +3194,7 @@ export default function App() {
                   setEditingBill(null);
                   setScannerOpen(true);
                 }}
+                onOpenProductLens={() => setProductLensOpen(true)}
                 onInspectBill={(b) => {
                   setEditingBill(b);
                   setScannerOpen(true);
@@ -2865,6 +3236,7 @@ export default function App() {
                     whatsappContacts: stateRef.current.whatsappContacts.filter((c) => c.id !== id),
                   });
                 }}
+                onSaveLocation={handleSaveSettings}
                 onNotify={showToast}
               />
             )}
@@ -2886,6 +3258,8 @@ export default function App() {
                 onRequestDeleteTrip={(trip) => setDeleteTripTarget(trip)}
                 recentlyDeletedTrips={recentlyDeletedTrips}
                 onRestoreTrip={handleRestoreDeletedTrip}
+                onPermanentDeleteTrip={handlePermanentDeleteTrip}
+                onEmptyTrash={handleEmptyTrash}
                 onReuseTrip={handleReuseCompletedTrip}
                 onOpenScanner={() => setScannerOpen(true)}
                 onLogExport={handleLogAudit}
@@ -2967,6 +3341,8 @@ export default function App() {
                 onSwitchAccount={() => void handleSwitchAccount()}
                 onReplayCoachTips={handleReplayCoachTips}
                 authSwitching={authSwitching}
+                appPreferences={appPreferences}
+                onUpdateAppPreferences={handleUpdateAppPreferences}
               />
             )}
           </>
@@ -2975,6 +3351,7 @@ export default function App() {
 
       {/* Modals & Sheets */}
       <AiEntrySheet
+        key={aiSheetMode}
         open={aiSheetOpen}
         onClose={() => setAiSheetOpen(false)}
         lists={lists}
@@ -3003,6 +3380,7 @@ export default function App() {
         onUploadToDrive={handleUploadToDrive}
         onSaveBill={handleSaveBill}
         onUpdateExistingBill={handleUpdateExistingBill}
+        autoCollapseBillBasics={appPreferences.autoCollapseBillBasics}
       />
 
       <BillCrossCheckSheet
@@ -3059,6 +3437,113 @@ export default function App() {
         open={Boolean(legalModalTab)}
         initialTab={legalModalTab || 'privacy'}
         onClose={() => setLegalModalTab(null)}
+      />
+
+      <ProductLensModal
+        open={productLensOpen}
+        onClose={() => setProductLensOpen(false)}
+        isOnline={isOnline}
+        profile={profile}
+        lists={lists}
+        activeTripItems={
+          activeSession?.selectedListIds?.length
+            ? items.filter((i) => activeSession.selectedListIds.includes(i.listId))
+            : items
+        }
+        onCheckDuplicate={(pName, pBrand) => {
+          const tripPool = activeSession?.selectedListIds?.length
+            ? items.filter((i) => activeSession.selectedListIds.includes(i.listId))
+            : items;
+          return findRepeatedTripItem(pBrand ? `${pBrand} ${pName}` : pName, tripPool);
+        }}
+        onAddToTrip={async (payload: LensProductActionPayload, combineWithItemId?: string) => {
+          if (combineWithItemId) {
+            const existing = stateRef.current.items.find((i) => i.id === combineWithItemId);
+            if (existing) {
+              const combined = previewCombinedQuantity(
+                existing.quantity,
+                existing.unit,
+                payload.quantity,
+                payload.unit,
+              );
+              const nextQty = combined ? combined.quantity : Number((existing.quantity + payload.quantity).toFixed(3));
+              const nextUnit = combined ? combined.unit : existing.unit;
+              await handleUpdateItemDetails(existing.id, {
+                quantity: nextQty,
+                unit: nextUnit,
+                ...(payload.brand && !existing.brand ? { brand: payload.brand } : {}),
+              });
+              showToast(`Updated “${existing.name}” to ${nextQty} ${nextUnit}`);
+              return;
+            }
+          }
+          const destListId =
+            activeSession?.selectedListIds?.[0] || lists[0]?.id || '';
+          const perUnitEst =
+            payload.estimatedPrice > 0 && payload.quantity > 0
+              ? Number((payload.estimatedPrice / payload.quantity).toFixed(2))
+              : 0;
+          await handleAddItem({
+            listId: destListId,
+            name: payload.name,
+            brand: payload.brand,
+            quantity: payload.quantity,
+            unit: payload.unit,
+            category: payload.category,
+            notes: payload.variant || '',
+            estimatedUnitPrice: perUnitEst,
+          });
+          showToast(`Added “${payload.brand ? `${payload.brand} ${payload.name}` : payload.name}” to trip`);
+        }}
+        onAddToList={async (listId: string, payload: LensProductActionPayload) => {
+          const perUnitEst =
+            payload.estimatedPrice > 0 && payload.quantity > 0
+              ? Number((payload.estimatedPrice / payload.quantity).toFixed(2))
+              : 0;
+          await handleAddItem({
+            listId,
+            name: payload.name,
+            brand: payload.brand,
+            quantity: payload.quantity,
+            unit: payload.unit,
+            category: payload.category,
+            notes: payload.variant || '',
+            estimatedUnitPrice: perUnitEst,
+          });
+          const listName = lists.find((l) => l.id === listId)?.name || 'list';
+          showToast(`Saved “${payload.name}” to ${listName}`);
+        }}
+        onSaveLocalPrice={async (payload: LensProductActionPayload) => {
+          const priceTotal = payload.shelfPrice > 0 ? payload.shelfPrice : payload.mrp || payload.estimatedPrice;
+          await handleAddLocalQuote({
+            itemName: payload.brand ? `${payload.brand} ${payload.name}` : payload.name,
+            quantity: payload.quantity,
+            unit: payload.unit,
+            priceTotal,
+            shopName: payload.shopName || profile?.defaultShop || 'Local Shop',
+            locality: profile?.locality || profile?.district || '',
+          });
+        }}
+      />
+
+      {/* Floating AI Help Chat Agent over the app */}
+      <HelpChatAgent
+        isOnline={isOnline}
+        context={{
+          tab: activeTab,
+          stage: activeTab === 'shopping' ? activeSession?.stage || 1 : undefined,
+          itemCount: activeSession?.selectedListIds?.length
+            ? items.filter((i) => activeSession.selectedListIds.includes(i.listId)).length
+            : items.length,
+          billCount: activeSession
+            ? bills.filter((b) => b.sessionId === activeSession.id).length
+            : bills.length,
+          pendingCount: activeSession?.selectedListIds?.length
+            ? items.filter(
+                (i) => activeSession.selectedListIds.includes(i.listId) && i.status === 'pending',
+              ).length
+            : items.filter((i) => i.status === 'pending').length,
+        }}
       />
 
       {/* Quiet Toast Feedback (with optional Undo for deleted trips) */}

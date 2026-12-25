@@ -21,11 +21,17 @@ import {
   Ban,
   RotateCcw,
   Share2,
-  Download,
   Minus,
   Bell,
   Search,
+  ChevronDown,
+  ChevronUp,
+  ListChecks,
+  ShoppingBag,
+  ScanSearch,
+  Wallet,
 } from 'lucide-react';
+import { ClearableNumberInput } from './ClearableNumberInput';
 import {
   BILL_STATUS_LABELS,
   GROCERY_CATEGORIES,
@@ -50,6 +56,7 @@ import {
 import { convertUnitPrice, formatDateShort, formatINR, guessCategory, makeItemKey, todayISO } from '../lib/units';
 import { computeTripAccountingPaise, fromPaise } from '../lib/money';
 import { estimatePricesWithAI } from '../lib/api';
+import { expandGroceryShorthand } from '../lib/groceryShorthand';
 import { computePriceInsights } from '../lib/priceInsights';
 import {
   canEnterStage,
@@ -69,9 +76,14 @@ import {
   validateTripForm,
 } from '../lib/validation';
 import { validateSavedBillMath } from '../lib/billMath';
-import { countUnlinkedBillLines } from '../lib/billCrossCheck';
+import {
+  countUnlinkedBillLines,
+  findRepeatedTripItem,
+  previewCombinedQuantity,
+} from '../lib/billCrossCheck';
 import { compareActualPurchases, compareShoppingItems } from '../lib/itemComparison';
-import { PriceComparisonPanel } from './PriceComparisonPanel';
+import { computeLocalBasketSummary } from './PriceComparisonPanel';
+import { EstimateComparisonHub } from './EstimateComparisonHub';
 import { ItemComparisonPanel } from './ItemComparisonPanel';
 import { StatusBadge } from './StatusBadge';
 import { CoachTipBanner } from './CoachTipBanner';
@@ -144,7 +156,7 @@ interface ShoppingViewProps {
       shopName: string;
       sessionId: string;
     };
-  }) => Promise<void>;
+  }) => Promise<ShoppingItem | void>;
   onUpdateItemDetails: (
     itemId: string,
     patch: Partial<
@@ -202,6 +214,7 @@ interface ShoppingViewProps {
   }) => Promise<ShoppingSession>;
   onOpenAiEntry: (mode: 'bulk' | 'voice' | 'scan', listId: string) => void;
   onOpenScanner: () => void;
+  onOpenProductLens?: () => void;
   onInspectBill?: (bill: Bill) => void;
   onCrossCheckBill?: (bill: Bill) => void;
   onRequestDeleteTrip?: (trip: ShoppingSession) => void;
@@ -216,6 +229,12 @@ interface ShoppingViewProps {
   onDeleteWhatsAppContact?: (id: string) => void;
   pantryQueue?: PantryQueueItem[];
   onRemovePantryItems?: (ids: string[]) => void;
+  onSaveLocation?: (patch: {
+    state?: string;
+    district?: string;
+    locality?: string;
+    postalCode?: string;
+  }) => void;
   onNotify?: (msg: string) => void;
 }
 
@@ -261,6 +280,7 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
   onCompleteTrip,
   onOpenAiEntry,
   onOpenScanner,
+  onOpenProductLens,
   onInspectBill,
   onCrossCheckBill,
   onRequestDeleteTrip,
@@ -275,6 +295,7 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
   onDeleteWhatsAppContact,
   pantryQueue = [],
   onRemovePantryItems,
+  onSaveLocation,
   onNotify,
 }) => {
   const [stage, setStage] = useState<number>(activeSession?.stage || 1);
@@ -282,7 +303,8 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
   const [stage1Filter, setStage1Filter] = useState<'all' | 'incomplete'>('all');
   const [selectedListId, setSelectedListId] = useState<string>('all');
   const [showCreateTrip, setShowCreateTrip] = useState<boolean>(false);
-  const [showCompare, setShowCompare] = useState<boolean>(false);
+  const [estimateTab, setEstimateTab] = useState<'estimate' | 'compare'>('estimate');
+  const [showManualOptional, setShowManualOptional] = useState<boolean>(false);
   const [shareSheetOpen, setShareSheetOpen] = useState<boolean>(false);
   const [shareSheetMode, setShareSheetMode] = useState<'list' | 'estimate' | 'completed_trip'>('list');
   const [queuedPantryIds, setQueuedPantryIds] = useState<string[]>([]);
@@ -297,12 +319,25 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
   const [newTripTitle, setNewTripTitle] = useState('');
   const [newTripDate, setNewTripDate] = useState(todayISO());
   const [newTripNotes, setNewTripNotes] = useState('');
-  const [tripCreateMode, setTripCreateMode] = useState<'reuse' | 'fresh'>(
-    lists.length > 0 ? 'reuse' : 'fresh',
-  );
-  const [selectedTemplateListIds, setSelectedTemplateListIds] = useState<string[]>(() =>
-    lists.map((l) => l.id),
-  );
+  const [tripCreateMode, setTripCreateMode] = useState<'reuse' | 'fresh'>('fresh');
+  const [selectedTemplateListIds, setSelectedTemplateListIds] = useState<string[]>([]);
+  const [showTemplatesDrawer, setShowTemplatesDrawer] = useState<boolean>(false);
+  const [highlightedShopItemId, setHighlightedShopItemId] = useState<string | null>(null);
+  const [repeatPrompt, setRepeatPrompt] = useState<{
+    existing: ShoppingItem;
+    incoming: {
+      listId: string;
+      name: string;
+      quantity: number;
+      unit: string;
+      brand?: string;
+      category: string;
+      notes?: string;
+      estimatedUnitPrice?: number;
+    };
+    combined: { quantity: number; unit: string } | null;
+    clearManualAfter?: boolean;
+  } | null>(null);
   const [lastTripMissed, setLastTripMissed] = useState<ActualPurchase[]>([]);
   const [lastTripTitle, setLastTripTitle] = useState<string>('');
   const [queuedMissedIds, setQueuedMissedIds] = useState<string[]>([]);
@@ -318,7 +353,8 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
   const [confirmDeleteListId, setConfirmDeleteListId] = useState<string | null>(null);
   const [confirmClearListId, setConfirmClearListId] = useState<string | null>(null);
 
-  // Add item manual form (Stage 1 Step 3)
+  // Add item manual form (Stage 1 — hidden until user taps "+ Add item" to save space)
+  const [showManualAddForm, setShowManualAddForm] = useState(false);
   const [itemName, setItemName] = useState('');
   const [itemQty, setItemQty] = useState('');
   const [itemUnit, setItemUnit] = useState('');
@@ -365,6 +401,9 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
   const [confirmSummaryReviewed, setConfirmSummaryReviewed] = useState(false);
   const [confirmDiffAck, setConfirmDiffAck] = useState(false);
   const [confirmDeleteBillId, setConfirmDeleteBillId] = useState<string | null>(null);
+  const [showFinishBills, setShowFinishBills] = useState(false);
+  const [showFinishItems, setShowFinishItems] = useState(false);
+  const [showFinishAccounting, setShowFinishAccounting] = useState(false);
   const [completing, setCompleting] = useState(false);
   const [completedSummary, setCompletedSummary] = useState<ShoppingSession | null>(null);
   const [completedBillsSnapshot, setCompletedBillsSnapshot] = useState<Bill[]>([]);
@@ -478,6 +517,11 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
   const itemComparison = useMemo(
     () => compareShoppingItems(tripItems, sessionBills),
     [tripItems, sessionBills],
+  );
+
+  const localBasketSummary = useMemo(
+    () => computeLocalBasketSummary(tripItems, localQuotes),
+    [tripItems, localQuotes],
   );
 
   const unmatchedBillLines = useMemo(() => {
@@ -806,15 +850,11 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
 
     setCreatingTrip(true);
     try {
-      let chosenListIds: string[] = [];
-      const shouldStartFresh = tripCreateMode === 'fresh' || lists.length === 0;
-      if (shouldStartFresh) {
-        const freshList = await onCreateList(`${newTripTitle.trim()} List`);
-        chosenListIds = [freshList.id];
-      } else {
-        const picked = selectedTemplateListIds.filter((id) => lists.some((l) => l.id === id));
-        chosenListIds = picked.length > 0 ? picked : lists.map((l) => l.id);
-      }
+      // One Trip = One dedicated scoped list. Templates COPY items in cleanly so editing
+      // or checking off today's trip never mutates saved templates or other trips.
+      const freshList = await onCreateList(newTripTitle.trim());
+      const chosenListIds = [freshList.id];
+      const shouldCopyTemplates = tripCreateMode === 'reuse' && selectedTemplateListIds.length > 0;
 
       const created = await onCreateNewTrip({
         title: newTripTitle.trim(),
@@ -822,6 +862,28 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
         notes: newTripNotes.trim(),
         selectedListIds: chosenListIds,
       });
+
+      if (shouldCopyTemplates) {
+        const templateItems = items.filter(
+          (i) => selectedTemplateListIds.includes(i.listId) && !i.excludedFromEstimate,
+        );
+        const copiedKeys = new Set<string>();
+        for (const ti of templateItems) {
+          const key = makeItemKey(ti.name);
+          if (copiedKeys.has(key)) continue;
+          copiedKeys.add(key);
+          await onAddItem({
+            listId: freshList.id,
+            name: ti.name,
+            quantity: ti.quantity > 0 ? ti.quantity : 1,
+            unit: ti.unit || 'piece',
+            brand: ti.brand || '',
+            category: ti.category || guessCategory(ti.name),
+            notes: ti.notes || '',
+            estimatedUnitPrice: ti.estimatedUnitPrice > 0 ? ti.estimatedUnitPrice : undefined,
+          });
+        }
+      }
 
       // Add any missed items the user queued from the last trip
       const targetListId = chosenListIds[0];
@@ -835,7 +897,7 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
           const missed = lastTripMissed.find((m) => m.id === id);
           if (!missed) continue;
           const key = makeItemKey(missed.itemName);
-          if (shouldStartFresh || !existingKeys.has(key)) {
+          if (!existingKeys.has(key)) {
             await addMissedItemToList(missed, targetListId);
             existingKeys.add(key);
           }
@@ -855,7 +917,7 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
           if (!note) continue;
           const key = makeItemKey(note.name);
           const mem = historyMemory.get(key);
-          if (shouldStartFresh || !existingKeys.has(key)) {
+          if (!existingKeys.has(key)) {
             await onAddItem({
               listId: targetListId,
               name: note.name,
@@ -1008,15 +1070,18 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
             >
               Start Another Trip
             </button>
-            <button
-              type="button"
-              onClick={() => setShareSheetOpen(true)}
-              className="sm:col-span-2 min-h-[46px] px-4 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-sm font-bold text-[#0A5C48] dark:text-[#5FD1B6] inline-flex items-center justify-center gap-2 cursor-pointer transition-colors whitespace-nowrap"
-            >
-              <Share2 className="w-4 h-4 shrink-0" />
-              <span>Share &amp; Download</span>
-              <Download className="w-4 h-4 shrink-0" />
-            </button>
+            {completedSummary && (
+              <button
+                type="button"
+                onClick={() => setShareSheetOpen(true)}
+                aria-label="Share or download completed trip"
+                title="Share & download trip"
+                className="sm:col-span-2 min-h-[44px] px-4 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] border border-[#111827]/8 dark:border-white/10 text-sm font-bold text-[#0A5C48] dark:text-[#5FD1B6] inline-flex items-center justify-center gap-2 cursor-pointer transition-colors whitespace-nowrap"
+              >
+                <Share2 className="w-4 h-4 shrink-0" />
+                <span>Share</span>
+              </button>
+            )}
           </div>
         </section>
 
@@ -1137,17 +1202,6 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
               <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218]">
                 <button
                   type="button"
-                  onClick={() => setTripCreateMode('reuse')}
-                  className={`min-h-[42px] px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                    tripCreateMode === 'reuse'
-                      ? 'bg-[#0A5C48] text-white'
-                      : 'text-[#5B6472] dark:text-[#9CA7B5]'
-                  }`}
-                >
-                  Reuse saved list
-                </button>
-                <button
-                  type="button"
                   onClick={() => setTripCreateMode('fresh')}
                   className={`min-h-[42px] px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
                     tripCreateMode === 'fresh'
@@ -1155,13 +1209,24 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                       : 'text-[#5B6472] dark:text-[#9CA7B5]'
                   }`}
                 >
-                  Start fresh
+                  Start blank trip
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTripCreateMode('reuse')}
+                  className={`min-h-[42px] px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                    tripCreateMode === 'reuse'
+                      ? 'bg-[#0A5C48] text-white'
+                      : 'text-[#5B6472] dark:text-[#9CA7B5]'
+                  }`}
+                >
+                  Copy from template
                 </button>
               </div>
               {tripCreateMode === 'reuse' ? (
                 <div className="space-y-1.5 rounded-xl bg-[#F4F6F9]/70 dark:bg-[#0D1218]/70 p-3">
                   <p className="text-[11px] text-[#5B6472] dark:text-[#9CA7B5]">
-                    Choose which template lists to carry into this trip:
+                    Copies items into this trip — your saved templates stay untouched:
                   </p>
                   <div className="space-y-1.5">
                     {lists.map((l) => {
@@ -1462,6 +1527,63 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
     return false;
   };
 
+  const ensureTripListId = async (): Promise<string> => {
+    const live =
+      activeListIds.find((id) => lists.some((l) => l.id === id)) || lists[0]?.id;
+    if (live) return live;
+    const createdList = await onCreateList(activeSession?.title?.trim() || 'Trip List');
+    if (activeSession) {
+      await onStartOrUpdateSession({ selectedListIds: [createdList.id] });
+    }
+    return createdList.id;
+  };
+
+  const commitAddItemOrPrompt = async (
+    incoming: {
+      listId: string;
+      name: string;
+      quantity: number;
+      unit: string;
+      brand?: string;
+      category: string;
+      notes?: string;
+      estimatedUnitPrice?: number;
+    },
+    clearManualAfter = false,
+  ): Promise<boolean> => {
+    const existing = findRepeatedTripItem(incoming.name, tripItems);
+    if (existing) {
+      const addQty = incoming.quantity > 0 ? incoming.quantity : 1;
+      const addUnit = incoming.unit?.trim() || existing.unit || 'piece';
+      const combined = previewCombinedQuantity(
+        existing.quantity > 0 ? existing.quantity : 0,
+        existing.unit || addUnit,
+        addQty,
+        addUnit,
+      );
+      setRepeatPrompt({
+        existing,
+        incoming: { ...incoming, quantity: incoming.quantity, unit: incoming.unit || addUnit },
+        combined,
+        clearManualAfter,
+      });
+      return false;
+    }
+
+    await onAddItem(incoming);
+    if (clearManualAfter) {
+      setItemName('');
+      setItemQty('');
+      setItemUnit('');
+      setItemBrand('');
+      setItemNotes('');
+      setPrefilledEstUnitPrice(null);
+      setItemNameTouched(false);
+    }
+    pulseSaved();
+    return true;
+  };
+
   const handleAddManualItem = async (e: React.FormEvent) => {
     e.preventDefault();
     setItemNameTouched(true);
@@ -1470,40 +1592,26 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
       setErrorMsg('Enter an item name before adding.');
       return;
     }
-    let targetList =
-      selectedListId !== 'all' && lists.some((l) => l.id === selectedListId)
-        ? selectedListId
-        : activeListIds[0] || lists[0]?.id;
     const qtyNum = itemQty.trim() === '' ? 0 : Math.max(0, Number(itemQty) || 0);
     setAddingItem(true);
     setSaveState('saving');
     try {
-      if (!targetList) {
-        const createdList = await onCreateList('Monthly Grocery');
-        targetList = createdList.id;
-        if (activeSession) {
-          await onStartOrUpdateSession({ selectedListIds: [createdList.id] });
-        }
-      }
-      await onAddItem({
-        listId: targetList,
-        name: itemName.trim(),
-        quantity: qtyNum,
-        unit: itemUnit.trim(),
-        brand: itemBrand.trim(),
-        category: itemCategory || guessCategory(itemName),
-        notes: itemNotes.trim(),
-        estimatedUnitPrice:
-          prefilledEstUnitPrice && prefilledEstUnitPrice > 0 ? prefilledEstUnitPrice : undefined,
-      });
-      setItemName('');
-      setItemQty('');
-      setItemUnit('');
-      setItemBrand('');
-      setItemNotes('');
-      setPrefilledEstUnitPrice(null);
-      setItemNameTouched(false);
-      pulseSaved();
+      const targetList = await ensureTripListId();
+      const expandedName = expandGroceryShorthand(itemName.trim());
+      await commitAddItemOrPrompt(
+        {
+          listId: targetList,
+          name: expandedName,
+          quantity: qtyNum,
+          unit: itemUnit.trim(),
+          brand: itemBrand.trim(),
+          category: itemCategory || guessCategory(expandedName),
+          notes: itemNotes.trim(),
+          estimatedUnitPrice:
+            prefilledEstUnitPrice && prefilledEstUnitPrice > 0 ? prefilledEstUnitPrice : undefined,
+        },
+        true,
+      );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not add item.');
     } finally {
@@ -1633,12 +1741,6 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
   const handleAddExtraItem = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
-    const targetList =
-      activeListIds.find((id) => lists.some((l) => l.id === id)) || lists[0]?.id;
-    if (!targetList) {
-      setErrorMsg('Create a list first to record extra items.');
-      return;
-    }
     const qty = Number(extraQty);
     const amt = Number(extraAmount);
     if (!extraName.trim() || !(qty > 0) || !(amt > 0)) {
@@ -1646,13 +1748,21 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
       return;
     }
     setSaveState('saving');
-    await onAddItem({
+    const targetList = await ensureTripListId();
+    // Ensure the target list belongs to the active session so the added extra always shows in Stage 3
+    if (!activeListIds.includes(targetList)) {
+      await onStartOrUpdateSession({
+        selectedListIds: Array.from(new Set([...activeListIds, targetList])),
+      });
+    }
+    const addedItemName = expandGroceryShorthand(extraName.trim());
+    const addedItem = await onAddItem({
       listId: targetList,
-      name: extraName.trim(),
+      name: addedItemName,
       quantity: qty,
       unit: extraUnit || 'piece',
-      category: guessCategory(extraName),
-      notes: 'Added while shopping',
+      category: guessCategory(addedItemName),
+      notes: 'Extra · Added while shopping',
       initialPurchase: {
         status: 'purchased',
         actualQuantity: qty,
@@ -1662,11 +1772,19 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
         sessionId: activeSession.id,
       },
     });
+    // Guarantee the newly added extra item is immediately visible (never trapped behind 'To buy' filter or search)
+    setShopQuery('');
+    if (shopFilter === 'pending') setShopFilter('all');
+    if (addedItem && typeof addedItem === 'object' && 'id' in addedItem) {
+      setHighlightedShopItemId(String(addedItem.id));
+      window.setTimeout(() => setHighlightedShopItemId((curr) => (curr === String(addedItem.id) ? null : curr)), 4500);
+    }
     setExtraName('');
     setExtraQty('1');
     setExtraAmount('');
     setShowExtraItemForm(false);
     pulseSaved();
+    onNotify?.(`Added extra "${addedItemName}" (${formatINR(amt)}) to Bought`);
   };
 
   const handleFinishTrip = async () => {
@@ -1865,44 +1983,137 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
       {/* ==================== STAGE 1: PLAN ==================== */}
       {stage === 1 && (
         <div className="space-y-5">
-          {/* Sub-step selector inside Plan */}
+          {/* Single Trip-First Header (Replaces confusing nested tabs) */}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-              {[
-                { id: 'items' as const, label: `Smart list (${tripItems.length})` },
-                {
-                  id: 'review' as const,
-                  label: `Review${listCheck.incompleteItems.length > 0 ? ` (${listCheck.incompleteItems.length})` : ''}`,
-                },
-                { id: 'lists' as const, label: `Custom lists (${lists.length})` },
-              ].map((sub) => (
+            <div className="flex items-center gap-2 min-w-0">
+              <p className="text-xs font-bold text-[#111827] dark:text-[#F3F6FA] truncate">
+                {activeSession.title || 'Trip checklist'} · {tripItems.length} item{tripItems.length === 1 ? '' : 's'}
+              </p>
+              {listCheck.incompleteItems.length > 0 && (
                 <button
-                  key={sub.id}
                   type="button"
-                  onClick={() => setPlanSubStep(sub.id)}
-                  className={`min-h-[40px] px-3.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                    planSubStep === sub.id
-                      ? 'bg-[#111827] dark:bg-[#F3F6FA] text-white dark:text-[#111827]'
-                      : 'super-card text-[#5B6472] dark:text-[#9CA7B5]'
+                  onClick={() => {
+                    setPlanSubStep('items');
+                    setStage1Filter('incomplete');
+                  }}
+                  className="text-[11px] font-bold text-[#C24A0E] dark:text-[#FFB48C] underline cursor-pointer shrink-0"
+                >
+                  {listCheck.incompleteItems.length} need qty/unit
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {lists.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowTemplatesDrawer((v) => !v);
+                    setPlanSubStep('items');
+                  }}
+                  className={`min-h-[38px] px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+                    showTemplatesDrawer
+                      ? 'bg-[#0A5C48] text-white'
+                      : 'super-card text-[#111827] dark:text-[#F3F6FA] hover:bg-[#F4F6F9] dark:hover:bg-[#1B2430]'
                   }`}
                 >
-                  {sub.label}
+                  <FolderPlus className="w-3.5 h-3.5 shrink-0" />
+                  <span>Templates</span>
                 </button>
-              ))}
+              )}
+              {tripItems.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShareSheetMode('list');
+                    setShareSheetOpen(true);
+                  }}
+                  aria-label="Share or download shopping list"
+                  title="Share & download list"
+                  className="min-h-[38px] min-w-[38px] px-2.5 sm:px-3 rounded-xl super-card hover:bg-[#F4F6F9] dark:hover:bg-[#1B2430] text-[#111827] dark:text-[#F3F6FA] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+                >
+                  <Share2 className="w-4 h-4 text-[#0A5C48] dark:text-[#5FD1B6] shrink-0" />
+                  <span className="hidden sm:inline">Share</span>
+                </button>
+              )}
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                setShareSheetMode('list');
-                setShareSheetOpen(true);
-              }}
-              className="min-h-[42px] px-3.5 rounded-xl super-card hover:bg-[#F4F6F9] dark:hover:bg-[#1B2430] text-[#111827] dark:text-[#F3F6FA] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
-            >
-              <Share2 className="w-3.5 h-3.5 text-[#0A5C48] dark:text-[#5FD1B6] shrink-0" />
-              <span>Share &amp; Download</span>
-              <Download className="w-3.5 h-3.5 text-[#0A5C48] dark:text-[#5FD1B6] shrink-0" />
-            </button>
           </div>
+
+          {/* Optional Saved Templates Drawer (Copy items safely into this trip) */}
+          {showTemplatesDrawer && lists.length > 0 && (
+            <div className="super-card rounded-3xl p-4 space-y-3 sm-fade-up">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-extrabold text-[#111827] dark:text-[#F3F6FA]">
+                    Copy from saved templates
+                  </h3>
+                  <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5]">
+                    Adds a copy into this trip without changing your saved template.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowTemplatesDrawer(false)}
+                  aria-label="Close templates"
+                  className="min-h-[34px] min-w-[34px] rounded-lg flex items-center justify-center text-[#5B6472] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="divide-y divide-[#111827]/6 dark:divide-white/8">
+                {lists.filter((l) => !activeListIds.includes(l.id) || lists.length === 1).map((tpl) => {
+                  const tplItems = items.filter((i) => i.listId === tpl.id && !i.excludedFromEstimate);
+                  return (
+                    <div key={tpl.id} className="py-2.5 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold truncate">{tpl.name}</p>
+                        <p className="text-[11px] text-[#5B6472] dark:text-[#9CA7B5] tabular-nums">
+                          {tplItems.length} item{tplItems.length === 1 ? '' : 's'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={tplItems.length === 0}
+                        onClick={async () => {
+                          const targetList = await ensureTripListId();
+                          let added = 0;
+                          for (const ti of tplItems) {
+                            const didAdd = await commitAddItemOrPrompt({
+                              listId: targetList,
+                              name: ti.name,
+                              quantity: ti.quantity > 0 ? ti.quantity : 1,
+                              unit: ti.unit || 'piece',
+                              brand: ti.brand || '',
+                              category: ti.category || guessCategory(ti.name),
+                              notes: ti.notes || '',
+                              estimatedUnitPrice: ti.estimatedUnitPrice > 0 ? ti.estimatedUnitPrice : undefined,
+                            });
+                            if (didAdd) added += 1;
+                          }
+                          setShowTemplatesDrawer(false);
+                          if (added > 0) onNotify?.(`Copied ${added} item${added === 1 ? '' : 's'} from ${tpl.name}`);
+                        }}
+                        className="min-h-[36px] px-3 rounded-xl bg-[#0A5C48] text-white text-xs font-bold cursor-pointer disabled:opacity-45 shrink-0"
+                      >
+                        Copy in
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="pt-1 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowTemplatesDrawer(false);
+                    setPlanSubStep(planSubStep === 'lists' ? 'items' : 'lists');
+                  }}
+                  className="text-[11px] font-semibold text-[#5B6472] dark:text-[#9CA7B5] hover:text-[#0A5C48] cursor-pointer"
+                >
+                  Manage saved templates →
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Step 2: Create Shopping Lists */}
           {planSubStep === 'lists' && (
@@ -2157,71 +2368,75 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                 );
               })()}
 
-              {/* List filter tabs */}
-              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
-                <button
-                  type="button"
-                  onClick={() => setSelectedListId('all')}
-                  className={`min-h-[38px] px-3.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
-                    selectedListId === 'all'
-                      ? 'bg-[#0A5C48] text-white'
-                      : 'super-card text-[#5B6472] dark:text-[#9CA7B5]'
-                  }`}
-                >
-                  All Items ({tripItems.length})
-                </button>
-                {lists.map((l) => (
+              {/* Smart Add items card — compact quick-trigger bar, manual form hidden until clicked */}
+              <div className="super-card rounded-3xl p-4 space-y-3">
+                <div className={`grid grid-cols-2 ${onOpenProductLens ? 'sm:grid-cols-5' : 'sm:grid-cols-4'} gap-2`}>
                   <button
-                    key={l.id}
                     type="button"
-                    onClick={() => setSelectedListId(l.id)}
-                    className={`min-h-[38px] px-3.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
-                      selectedListId === l.id
-                        ? 'bg-[#0A5C48] text-white'
-                        : 'super-card text-[#5B6472] dark:text-[#9CA7B5]'
+                    onClick={async () => {
+                      const dest = await ensureTripListId();
+                      onOpenAiEntry('bulk', dest);
+                    }}
+                    aria-label="Paste multiple items"
+                    className="min-h-[56px] px-2 py-2 rounded-2xl bg-indigo-50 dark:bg-indigo-950/35 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 border border-indigo-200/80 dark:border-indigo-700/40 text-indigo-700 dark:text-indigo-300 flex flex-col items-center justify-center gap-0.5 text-center cursor-pointer transition-colors"
+                  >
+                    <Sparkles className="w-4 h-4 shrink-0" />
+                    <span className="text-xs font-bold leading-tight">Multiple</span>
+                    <span className="text-[10px] font-medium opacity-75 leading-tight">Paste list</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const dest = await ensureTripListId();
+                      onOpenAiEntry('voice', dest);
+                    }}
+                    aria-label="Voice grocery entry"
+                    className="min-h-[56px] px-2 py-2 rounded-2xl bg-amber-50 dark:bg-amber-950/35 hover:bg-amber-100 dark:hover:bg-amber-900/50 border border-amber-200/80 dark:border-amber-700/40 text-amber-800 dark:text-amber-300 flex flex-col items-center justify-center gap-0.5 text-center cursor-pointer transition-colors"
+                  >
+                    <Mic className="w-4 h-4 shrink-0" />
+                    <span className="text-xs font-bold leading-tight">Voice</span>
+                    <span className="text-[10px] font-medium opacity-75 leading-tight">Speak items</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const dest = await ensureTripListId();
+                      onOpenAiEntry('scan', dest);
+                    }}
+                    aria-label="Scan handwritten or printed list"
+                    className="min-h-[56px] px-2 py-2 rounded-2xl bg-sky-50 dark:bg-sky-950/35 hover:bg-sky-100 dark:hover:bg-sky-900/50 border border-sky-200/80 dark:border-sky-700/40 text-sky-700 dark:text-sky-300 flex flex-col items-center justify-center gap-0.5 text-center cursor-pointer transition-colors"
+                  >
+                    <Camera className="w-4 h-4 shrink-0" />
+                    <span className="text-xs font-bold leading-tight">Scan list</span>
+                    <span className="text-[10px] font-medium opacity-75 leading-tight">Photo / PDF</span>
+                  </button>
+                  {onOpenProductLens && (
+                    <button
+                      type="button"
+                      onClick={onOpenProductLens}
+                      aria-label="Scan product with ShopMint Lens"
+                      className="min-h-[56px] px-2 py-2 rounded-2xl bg-violet-50 dark:bg-violet-950/35 hover:bg-violet-100 dark:hover:bg-violet-900/50 border border-violet-200/80 dark:border-violet-700/40 text-violet-700 dark:text-violet-300 flex flex-col items-center justify-center gap-0.5 text-center cursor-pointer transition-colors"
+                    >
+                      <ScanSearch className="w-4 h-4 shrink-0" />
+                      <span className="text-xs font-bold leading-tight">Lens</span>
+                      <span className="text-[10px] font-medium opacity-75 leading-tight">Check pack</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    aria-expanded={showManualAddForm}
+                    onClick={() => setShowManualAddForm((v) => !v)}
+                    className={`min-h-[56px] px-2 py-2 rounded-2xl border flex flex-col items-center justify-center gap-0.5 text-center cursor-pointer transition-colors ${
+                      onOpenProductLens ? 'col-span-2 sm:col-span-1' : ''
+                    } ${
+                      showManualAddForm
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-emerald-50 dark:bg-emerald-950/35 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-700/40'
                     }`}
                   >
-                    {l.name} ({items.filter((i) => i.listId === l.id).length})
-                  </button>
-                ))}
-              </div>
-
-              {/* Smart Add items card */}
-              <div className="super-card rounded-3xl p-5 space-y-4">
-                <div>
-                  <h2 className="text-base font-extrabold">Add items</h2>
-                  <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] mt-0.5">
-                    Type to auto-fill past qty, unit &amp; price — or add via bulk paste, voice, or photo.
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-3 gap-2">
-                  <button
-                    type="button"
-                    disabled={lists.length === 0}
-                    onClick={() => onOpenAiEntry('bulk', selectedListId !== 'all' ? selectedListId : lists[0]?.id || '')}
-                    className="min-h-[46px] px-2 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-xs font-semibold flex flex-col sm:flex-row items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
-                  >
-                    <Sparkles className="w-4 h-4 text-[#0A5C48] dark:text-[#5FD1B6]" />
-                    <span>Multiple</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={lists.length === 0}
-                    onClick={() => onOpenAiEntry('voice', selectedListId !== 'all' ? selectedListId : lists[0]?.id || '')}
-                    className="min-h-[46px] px-2 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-xs font-semibold flex flex-col sm:flex-row items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
-                  >
-                    <Mic className="w-4 h-4 text-[#E05A16]" />
-                    <span>Voice</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={lists.length === 0}
-                    onClick={() => onOpenAiEntry('scan', selectedListId !== 'all' ? selectedListId : lists[0]?.id || '')}
-                    className="min-h-[46px] px-2 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-xs font-semibold flex flex-col sm:flex-row items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
-                  >
-                    <Camera className="w-4 h-4 text-[#0A5C48] dark:text-[#5FD1B6]" />
-                    <span>Scan list</span>
+                    {showManualAddForm ? <X className="w-4 h-4 shrink-0" /> : <Plus className="w-4 h-4 shrink-0" />}
+                    <span className="text-xs font-bold leading-tight">{showManualAddForm ? 'Close' : 'Add item'}</span>
+                    <span className="text-[10px] font-medium opacity-75 leading-tight">{showManualAddForm ? 'Hide form' : 'Manually'}</span>
                   </button>
                 </div>
 
@@ -2245,15 +2460,8 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                             onClick={async () => {
                               setAddingBuyAgainKey(entry.key);
                               try {
-                                let dest = targetListId;
-                                if (!dest) {
-                                  const createdList = await onCreateList('Monthly Grocery');
-                                  dest = createdList.id;
-                                  if (activeSession) {
-                                    await onStartOrUpdateSession({ selectedListIds: [createdList.id] });
-                                  }
-                                }
-                                await onAddItem({
+                                const dest = await ensureTripListId();
+                                await commitAddItemOrPrompt({
                                   listId: dest,
                                   name: entry.name,
                                   quantity: entry.quantity,
@@ -2262,7 +2470,6 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                                   estimatedUnitPrice:
                                     entry.unitPrice > 0 ? entry.unitPrice : undefined,
                                 });
-                                pulseSaved();
                               } finally {
                                 setAddingBuyAgainKey(null);
                               }
@@ -2281,53 +2488,51 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                   </div>
                 )}
 
-                {/* Manual add form with history auto-fill */}
-                <form onSubmit={handleAddManualItem} noValidate className="space-y-3 pt-2 border-t border-[#111827]/7 dark:border-white/8">
-                  <div className="grid grid-cols-12 gap-2.5">
+                {/* Manual add form — hidden by default until user clicks "Add item" */}
+                {showManualAddForm && (
+                <form onSubmit={handleAddManualItem} noValidate className="space-y-2.5 pt-2.5 border-t border-[#111827]/7 dark:border-white/8 sm-fade-up">
+                  <div className="grid grid-cols-12 gap-2">
                     <div className="col-span-12 sm:col-span-5">
-                      <label htmlFor="add-item-name" className="block text-xs font-semibold mb-1">
+                      <label htmlFor="add-item-name" className="block text-[11px] font-bold mb-1 text-[#5B6472] dark:text-[#9CA7B5]">
                         Item name <span className="text-[#E05A16]">*</span>
                       </label>
                       <input
                         id="add-item-name"
                         type="text"
+                        autoFocus
                         value={itemName}
                         onChange={(e) => {
                           setItemName(e.target.value);
                           setPrefilledEstUnitPrice(null);
                           if (e.target.value.length >= 3) setItemCategory(guessCategory(e.target.value));
                         }}
-                        placeholder="e.g. Basmati Rice"
-                        className={`w-full min-h-[46px] px-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-sm border focus:outline-none ${
+                        placeholder="e.g. Basmati Rice (or r.oil)"
+                        className={`w-full min-h-[42px] px-3 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-sm border focus:outline-none ${
                           itemNameTouched && !itemName.trim() ? 'border-[#E05A16]' : 'border-transparent focus:border-[#0A5C48]'
                         }`}
                       />
                     </div>
                     <div className="col-span-6 sm:col-span-3">
-                      <label htmlFor="add-item-qty" className="block text-xs font-semibold mb-1">
-                        Quantity <span className="text-[#E05A16]">*</span>
+                      <label htmlFor="add-item-qty" className="block text-[11px] font-bold mb-1 text-[#5B6472] dark:text-[#9CA7B5]">
+                        Qty <span className="text-[#E05A16]">*</span>
                       </label>
-                      <input
+                      <ClearableNumberInput
                         id="add-item-qty"
-                        type="number"
-                        inputMode="decimal"
-                        min="0"
-                        step="any"
-                        value={itemQty}
-                        onChange={(e) => setItemQty(e.target.value)}
+                        value={Number(itemQty) || 0}
+                        onValueChange={(next) => setItemQty(next > 0 ? String(next) : '')}
                         placeholder="e.g. 2"
-                        className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-sm tabular-nums"
+                        className="w-full min-h-[42px] px-3 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-sm tabular-nums"
                       />
                     </div>
                     <div className="col-span-6 sm:col-span-4">
-                      <label htmlFor="add-item-unit" className="block text-xs font-semibold mb-1">
+                      <label htmlFor="add-item-unit" className="block text-[11px] font-bold mb-1 text-[#5B6472] dark:text-[#9CA7B5]">
                         Unit <span className="text-[#E05A16]">*</span>
                       </label>
                       <select
                         id="add-item-unit"
                         value={itemUnit}
                         onChange={(e) => setItemUnit(e.target.value)}
-                        className="w-full min-h-[46px] px-3 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-sm"
+                        className="w-full min-h-[42px] px-3 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-sm"
                       >
                         <option value="">Select unit</option>
                         {STANDARD_UNITS.map((u) => (
@@ -2365,67 +2570,92 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                     </div>
                   )}
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                    <div>
-                      <label htmlFor="add-item-brand" className="block text-[11px] font-semibold text-[#5B6472] mb-1">
-                        Brand <span className="font-normal">(Optional)</span>
-                      </label>
-                      <input
-                        id="add-item-brand"
-                        type="text"
-                        value={itemBrand}
-                        onChange={(e) => setItemBrand(e.target.value)}
-                        placeholder="e.g. India Gate"
-                        className="w-full min-h-[40px] px-3 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-xs"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="add-item-cat" className="block text-[11px] font-semibold text-[#5B6472] mb-1">
-                        Category <span className="font-normal">(Optional)</span>
-                      </label>
-                      <select
-                        id="add-item-cat"
-                        value={itemCategory}
-                        onChange={(e) => setItemCategory(e.target.value)}
-                        className="w-full min-h-[40px] px-3 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-xs"
-                      >
-                        {GROCERY_CATEGORIES.map((c) => (
-                          <option key={c} value={c}>
-                            {c}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label htmlFor="add-item-notes" className="block text-[11px] font-semibold text-[#5B6472] mb-1">
-                        Notes <span className="font-normal">(Optional)</span>
-                      </label>
-                      <input
-                        id="add-item-notes"
-                        type="text"
-                        value={itemNotes}
-                        onChange={(e) => setItemNotes(e.target.value)}
-                        placeholder="e.g. Aged rice"
-                        className="w-full min-h-[40px] px-3 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-xs"
-                      />
-                    </div>
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => setShowManualOptional((v) => !v)}
+                      aria-expanded={showManualOptional}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-[#5B6472] dark:text-[#9CA7B5] hover:text-[#0A5C48] dark:hover:text-[#5FD1B6] cursor-pointer py-0.5"
+                    >
+                      {showManualOptional ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                      <span>
+                        {showManualOptional ? 'Hide optional details' : 'More details (brand, category, notes)'}
+                      </span>
+                    </button>
+                    {showManualOptional && (
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mt-2 sm-fade-up">
+                        <div>
+                          <label htmlFor="add-item-brand" className="block text-[11px] font-semibold text-[#5B6472] mb-1">
+                            Brand <span className="font-normal">(Optional)</span>
+                          </label>
+                          <input
+                            id="add-item-brand"
+                            type="text"
+                            value={itemBrand}
+                            onChange={(e) => setItemBrand(e.target.value)}
+                            placeholder="e.g. India Gate"
+                            className="w-full min-h-[38px] px-3 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="add-item-cat" className="block text-[11px] font-semibold text-[#5B6472] mb-1">
+                            Category <span className="font-normal">(Optional)</span>
+                          </label>
+                          <select
+                            id="add-item-cat"
+                            value={itemCategory}
+                            onChange={(e) => setItemCategory(e.target.value)}
+                            className="w-full min-h-[38px] px-3 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-xs"
+                          >
+                            {GROCERY_CATEGORIES.map((c) => (
+                              <option key={c} value={c}>
+                                {c}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label htmlFor="add-item-notes" className="block text-[11px] font-semibold text-[#5B6472] mb-1">
+                            Notes <span className="font-normal">(Optional)</span>
+                          </label>
+                          <input
+                            id="add-item-notes"
+                            type="text"
+                            value={itemNotes}
+                            onChange={(e) => setItemNotes(e.target.value)}
+                            placeholder="e.g. Aged rice"
+                            className="w-full min-h-[38px] px-3 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-xs"
+                          />
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {(itemQty === '' || itemUnit === '') && itemName.trim() !== '' && (
-                    <p className="text-xs text-[#C24A0E] dark:text-[#FFB48C]">
-                      Missing quantity or unit will save as a draft marked Needs Details. You can complete it in Review List.
+                    <p className="text-[11px] text-[#C24A0E] dark:text-[#FFB48C]">
+                      Missing qty or unit saves as Needs Details.
                     </p>
                   )}
 
-                  <button
-                    type="submit"
-                    disabled={addingItem || lists.length === 0}
-                    className="w-full sm:w-auto min-h-[46px] px-6 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-sm font-bold inline-flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
-                  >
-                    {addingItem ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
-                    Add item
-                  </button>
+                  <div className="flex items-center gap-2 pt-0.5">
+                    <button
+                      type="submit"
+                      disabled={addingItem}
+                      className="flex-1 sm:flex-none min-h-[42px] px-5 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                    >
+                      {addingItem ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+                      Add to trip
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowManualAddForm(false)}
+                      className="min-h-[42px] px-4 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-xs font-semibold text-[#5B6472] dark:text-[#9CA7B5] cursor-pointer"
+                    >
+                      Done
+                    </button>
+                  </div>
                 </form>
+                )}
               </div>
 
               {/* Category-grouped Smart Trip List */}
@@ -2606,24 +2836,40 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                 </div>
               )}
 
-              <div className="flex justify-between gap-3">
-                <button
-                  type="button"
-                  onClick={() => setPlanSubStep('lists')}
-                  className="min-h-[48px] px-5 rounded-xl super-card text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <ArrowLeft className="w-4 h-4" />
-                  Back
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPlanSubStep('review')}
-                  className="min-h-[48px] px-6 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
-                >
-                  Review List
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              </div>
+              {/* Sticky Direct Continue Bar — never leaves users stuck after adding/scanning/voice */}
+              {tripItems.length > 0 && (
+                <div className="sticky bottom-20 lg:bottom-4 z-20 super-card rounded-2xl p-3 shadow-lg border border-[#0A5C48]/20 dark:border-[#5FD1B6]/25 flex items-center justify-between gap-3">
+                  <div className="min-w-0 pl-1">
+                    <p className="text-xs font-extrabold text-[#111827] dark:text-[#F3F6FA] tabular-nums truncate">
+                      {tripItems.length} item{tripItems.length === 1 ? '' : 's'} ready
+                    </p>
+                    <p className="text-[11px] text-[#5B6472] dark:text-[#9CA7B5] truncate">
+                      {listCheck.incompleteItems.length > 0
+                        ? `${listCheck.incompleteItems.length} need qty/unit before comparing`
+                        : 'Ready to compare AI, online & local rates'}
+                    </p>
+                  </div>
+                  {listCheck.incompleteItems.length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setPlanSubStep('review')}
+                      className="min-h-[44px] px-4 rounded-xl bg-[#E05A16] hover:bg-[#C24A0E] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                    >
+                      Fix {listCheck.incompleteItems.length}
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void navigateToStage(2)}
+                      className="min-h-[44px] px-5 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                    >
+                      Compare Prices
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -2781,216 +3027,42 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
             </div>
           )}
 
-          <div className="super-card rounded-3xl p-5 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-              <div>
-                <p className="text-xs font-semibold text-[#5B6472] dark:text-[#9CA7B5]">
-                  Estimated trip total
-                </p>
-                <p className="text-3xl font-extrabold tabular-nums mt-0.5">
-                  {formatINR(totalEstimated)}
-                </p>
-                <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] mt-1 tabular-nums">
-                  {estimateCheck.pricedCount} priced · {estimateCheck.unpricedCount} without price · {estimateCheck.unavailableCount} marked unavailable · {estimateCheck.excludedCount} excluded
-                </p>
-              </div>
-            </div>
+          <EstimateComparisonHub
+            items={tripItems}
+            localQuotes={localQuotes}
+            priceHistory={priceHistory}
+            profile={profile}
+            isOnline={isOnline}
+            totalEstimated={totalEstimated}
+            estimateCheckSummary={{
+              pricedCount: estimateCheck.pricedCount,
+              unpricedCount: estimateCheck.unpricedCount,
+              excludedCount: estimateCheck.excludedCount,
+            }}
+            onUpdateItemEstimate={async (itemId, patch) => {
+              await onUpdateItemEstimate(itemId, patch);
+              pulseSaved();
+            }}
+            onUpdateItemDetails={async (itemId, patch) => {
+              await onUpdateItemDetails(itemId, patch);
+              pulseSaved();
+            }}
+            onAddLocalQuote={onAddLocalQuote}
+            onDeleteLocalQuote={onDeleteLocalQuote}
+            onSaveLocation={onSaveLocation}
+            onApplyHistoryPrices={handleApplyHistoryPrices}
+            onShare={() => {
+              setShareSheetMode('estimate');
+              setShareSheetOpen(true);
+            }}
+            onNotify={onNotify}
+          />
 
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => void handleApplyHistoryPrices()}
-                className="min-h-[42px] px-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-xs font-semibold cursor-pointer transition-colors"
-              >
-                Use past prices
-              </button>
-              <button
-                type="button"
-                disabled={estimating || !isOnline}
-                onClick={() => void handleRunAiEstimate()}
-                className="min-h-[42px] px-4 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer whitespace-nowrap"
-              >
-                {estimating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-                {estimating ? 'Estimating…' : 'Estimate Prices'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowCompare((v) => !v)}
-                className="min-h-[42px] px-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
-              >
-                <Scale className="w-3.5 h-3.5 text-[#0A5C48] dark:text-[#5FD1B6]" />
-                {showCompare ? 'Hide local prices' : 'Compare Local Prices'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setShareSheetMode('estimate');
-                  setShareSheetOpen(true);
-                }}
-                className="min-h-[42px] px-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-xs font-bold text-[#111827] dark:text-[#F3F6FA] inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
-              >
-                <Share2 className="w-3.5 h-3.5 text-[#0A5C48] dark:text-[#5FD1B6]" />
-                <span>Share &amp; Download</span>
-                <Download className="w-3.5 h-3.5 text-[#0A5C48] dark:text-[#5FD1B6]" />
-              </button>
-            </div>
-
-            {estimateError && (
-              <div
-                role="alert"
-                className="text-xs text-red-800 dark:text-red-200 bg-red-50 dark:bg-red-500/15 border border-red-200 dark:border-red-400/30 rounded-xl p-3 flex items-start gap-2"
-              >
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{estimateError}</span>
-              </div>
-            )}
-
-            {estimateNotice && (
-              <p className="text-xs text-[#0A5C48] dark:text-[#5FD1B6] bg-[#0A5C48]/8 rounded-xl p-3">
-                {estimateNotice}
-              </p>
-            )}
-          </div>
-
-          {showCompare && (
-            <PriceComparisonPanel
-              items={tripItems}
-              localQuotes={localQuotes}
-              priceHistory={priceHistory}
-              profile={profile}
-              isOnline={isOnline}
-              onAddLocalQuote={onAddLocalQuote}
-              onDeleteLocalQuote={onDeleteLocalQuote}
-              onApplyQuoteEstimate={async (itemId, unitPrice, source) => {
-                const target = tripItems.find((t) => t.id === itemId);
-                if (!target) return;
-                await onUpdateItemEstimate(itemId, {
-                  estimatedUnitPrice: unitPrice,
-                  estimatedTotal: Number((unitPrice * target.quantity).toFixed(2)),
-                  priceSource: source,
-                  priceConfidence: source === 'ai' ? 'medium' : 'high',
-                  priceUnavailable: false,
-                });
-                pulseSaved();
-              }}
-            />
+          {estimateNotice && (
+            <p className="text-xs text-[#0A5C48] dark:text-[#5FD1B6] bg-[#0A5C48]/8 rounded-xl p-3">
+              {estimateNotice}
+            </p>
           )}
-
-          {/* Items estimate table */}
-          <div className="super-card rounded-3xl divide-y divide-[#111827]/6 dark:divide-white/8 overflow-hidden">
-            {tripItems.map((item) => {
-              const editing = editingEstItemId === item.id;
-              return (
-                <div
-                  key={item.id}
-                  className={`p-4 space-y-2.5 ${item.excludedFromEstimate ? 'opacity-55' : ''}`}
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="text-sm font-bold truncate">{item.name}</p>
-                      <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] tabular-nums mt-0.5">
-                        {item.quantity} {item.unit} ·{' '}
-                        {item.excludedFromEstimate
-                          ? 'Excluded from estimate'
-                          : item.priceUnavailable
-                          ? 'Price unavailable'
-                          : PRICE_SOURCE_LABELS[item.priceSource]}
-                      </p>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <p className="text-sm font-extrabold tabular-nums">
-                        {item.excludedFromEstimate || item.priceUnavailable
-                          ? '—'
-                          : formatINR(item.estimatedTotal)}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (editing) {
-                          setEditingEstItemId(null);
-                        } else {
-                          setEditingEstItemId(item.id);
-                          setEditEstValue(item.estimatedUnitPrice > 0 ? String(item.estimatedUnitPrice) : '');
-                        }
-                      }}
-                      className="min-h-[34px] px-3 rounded-lg bg-[#F4F6F9] dark:bg-[#0D1218] text-xs font-semibold cursor-pointer"
-                    >
-                      {editing ? 'Close' : 'Edit Price'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void onUpdateItemEstimate(item.id, {
-                          estimatedUnitPrice: 0,
-                          estimatedTotal: 0,
-                          priceSource: 'none',
-                          priceConfidence: 'none',
-                          priceUnavailable: !item.priceUnavailable,
-                        })
-                      }
-                      className="min-h-[34px] px-3 rounded-lg bg-[#F4F6F9] dark:bg-[#0D1218] text-xs font-semibold cursor-pointer"
-                    >
-                      {item.priceUnavailable ? 'Undo unavailable' : 'Mark price unavailable'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void onUpdateItemDetails(item.id, {
-                          excludedFromEstimate: !item.excludedFromEstimate,
-                        })
-                      }
-                      className="min-h-[34px] px-3 rounded-lg bg-[#F4F6F9] dark:bg-[#0D1218] text-xs font-semibold cursor-pointer"
-                    >
-                      {item.excludedFromEstimate ? 'Include Item' : 'Exclude Item'}
-                    </button>
-                  </div>
-
-                  {editing && (
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        const rate = Math.max(0, Number(editEstValue) || 0);
-                        void onUpdateItemEstimate(item.id, {
-                          estimatedUnitPrice: rate,
-                          estimatedTotal: Number((rate * item.quantity).toFixed(2)),
-                          priceSource: rate > 0 ? 'user' : 'none',
-                          priceConfidence: rate > 0 ? 'high' : 'none',
-                          priceUnavailable: false,
-                        });
-                        setEditingEstItemId(null);
-                        pulseSaved();
-                      }}
-                      className="flex flex-wrap items-center gap-2 pt-1"
-                    >
-                      <span className="text-xs text-[#5B6472] dark:text-[#9CA7B5]">₹</span>
-                      <input
-                        type="number"
-                        inputMode="decimal"
-                        min="0"
-                        step="any"
-                        autoFocus
-                        value={editEstValue}
-                        onChange={(e) => setEditEstValue(e.target.value)}
-                        placeholder={`Rate per ${item.unit}`}
-                        className="w-32 min-h-[42px] px-3 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-sm font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0A5C48]/35"
-                      />
-                      <span className="text-xs text-[#5B6472] dark:text-[#9CA7B5]">/ {item.unit}</span>
-                      <button
-                        type="submit"
-                        className="min-h-[42px] px-4 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-bold cursor-pointer"
-                      >
-                        Save
-                      </button>
-                    </form>
-                  )}
-                </div>
-              );
-            })}
-          </div>
 
           {estimateVersions.length > 0 && (
             <p className="text-[11px] text-[#5B6472] px-1">
@@ -3058,6 +3130,17 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                 <ScanLine className="w-4 h-4" />
                 {sessionBills.length > 0 ? 'Scan another bill' : 'Scan bill'}
               </button>
+              {onOpenProductLens && (
+                <button
+                  type="button"
+                  onClick={onOpenProductLens}
+                  className="min-h-[42px] px-3.5 rounded-xl bg-sky-500/25 hover:bg-sky-500/35 border border-sky-200/35 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  title="Scan product pack or MRP tag"
+                >
+                  <ScanSearch className="w-4 h-4" />
+                  Lens
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setShowExtraItemForm((v) => !v)}
@@ -3086,57 +3169,50 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
             }
             return (
               <div className="super-card rounded-3xl p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <ReceiptText className="w-4 h-4 text-[#0A5C48] dark:text-[#5FD1B6]" />
-                    <p className="text-xs font-extrabold text-[#111827] dark:text-[#F3F6FA]">
-                      Scanned bills ({sessionBills.length})
-                    </p>
-                    {mismatchBills.length > 0 && (
-                      <StatusBadge
-                        tone="error"
-                        label="Math mismatch"
-                        count={mismatchBills.length}
-                      />
-                    )}
-                    {unlinkedInfo.unlinkedCount > 0 && (
-                      <StatusBadge
-                        tone="pending"
-                        label="Unlinked / extra items"
-                        count={unlinkedInfo.unlinkedCount}
-                        iconVariant="alert"
-                      />
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={onOpenScanner}
-                    className="min-h-[34px] px-3 rounded-lg bg-[#0A5C48]/10 text-[#0A5C48] dark:text-[#5FD1B6] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <ScanLine className="w-3.5 h-3.5" />
-                    + Add bill
-                  </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <ReceiptText className="w-4 h-4 text-[#0A5C48] dark:text-[#5FD1B6]" />
+                  <p className="text-xs font-extrabold text-[#111827] dark:text-[#F3F6FA]">
+                    Scanned bills ({sessionBills.length})
+                  </p>
+                  {mismatchBills.length > 0 && (
+                    <StatusBadge
+                      tone="error"
+                      label="Mismatch"
+                      count={mismatchBills.length}
+                    />
+                  )}
+                  {unlinkedInfo.unlinkedCount > 0 && (
+                    <StatusBadge
+                      tone="pending"
+                      label="To check"
+                      count={unlinkedInfo.unlinkedCount}
+                      iconVariant="alert"
+                    />
+                  )}
                 </div>
 
                 {unlinkedInfo.unlinkedCount > 0 && (
-                  <p className="text-[11px] font-medium text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-400/25 rounded-xl px-3 py-2">
-                    {unlinkedInfo.unlinkedCount} bill line{unlinkedInfo.unlinkedCount === 1 ? ' is' : 's are'} not linked to your checklist yet. Tap <strong>Cross-check</strong> on a bill below to rectify additional purchases or quantity differences.
+                  <p className="text-[11px] font-medium text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-400/25 rounded-xl px-3 py-1.5">
+                    {unlinkedInfo.unlinkedCount} item{unlinkedInfo.unlinkedCount === 1 ? '' : 's'} not linked yet — tap the check icon on a bill below.
                   </p>
                 )}
 
-                <div className="divide-y divide-[#111827]/6 dark:divide-white/8 rounded-2xl bg-[#F4F6F9] dark:bg-[#0D1218] px-3.5">
+                <div className="divide-y divide-[#111827]/6 dark:divide-white/8 rounded-2xl bg-[#F4F6F9] dark:bg-[#0D1218] px-3">
                   {sessionBills.map((b) => {
                     const excluded = isBillExcluded(b);
                     const mathOk = validateSavedBillMath(b).status === 'passed';
                     const unlinkedLines = (b.lineItems || []).filter(
                       (li) => (li.name || '').trim() && !li.matchedItemId,
                     ).length;
+                    const confirmingDelete = confirmDeleteBillId === b.id;
                     return (
-                      <div key={b.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div key={b.id} className="py-2 flex items-center justify-between gap-2 text-xs">
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="font-bold truncate">{b.shopName || 'Store'}</span>
-                            <span className="font-extrabold tabular-nums">{formatINR(b.totalAmount, true)}</span>
+                            <span className={`font-extrabold tabular-nums ${excluded ? 'line-through opacity-60' : ''}`}>
+                              {formatINR(b.totalAmount, true)}
+                            </span>
                             <StatusBadge
                               tone={getBillStatusTone(b.status, mathOk ? 'passed' : 'mismatch')}
                               label={
@@ -3150,36 +3226,79 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                               }
                             />
                             {!excluded && unlinkedLines > 0 && (
-                              <StatusBadge
-                                tone="pending"
-                                label={`${unlinkedLines} to check`}
-                                iconVariant="alert"
-                              />
+                              <span className="text-[10px] font-bold text-amber-800 dark:text-amber-300 tabular-nums">
+                                · {unlinkedLines} left
+                              </span>
                             )}
                           </div>
                         </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {onCrossCheckBill && !excluded && (b.lineItems || []).length > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => onCrossCheckBill(b)}
-                              className="min-h-[32px] px-2.5 rounded-lg bg-[#0A5C48] hover:bg-[#074335] text-white font-bold cursor-pointer"
-                            >
-                              Cross-check
-                            </button>
-                          )}
-                          {onInspectBill && (
-                            <button
-                              type="button"
-                              onClick={() => onInspectBill(b)}
-                              className={`min-h-[32px] px-2.5 rounded-lg font-semibold cursor-pointer ${
-                                !mathOk && !excluded
-                                  ? 'bg-red-600 text-white'
-                                  : 'bg-white dark:bg-[#192320] text-[#111827] dark:text-[#F3F6FA]'
-                              }`}
-                            >
-                              {!mathOk && !excluded ? 'Fix' : 'Edit'}
-                            </button>
+
+                        {/* Modern icon-only bill actions */}
+                        <div className="flex items-center gap-1 shrink-0">
+                          {confirmingDelete && onDeleteBill ? (
+                            <>
+                              <button
+                                type="button"
+                                title="Confirm delete"
+                                aria-label={`Confirm delete ${b.shopName || 'bill'}`}
+                                onClick={async () => {
+                                  await onDeleteBill(b);
+                                  setConfirmDeleteBillId(null);
+                                }}
+                                className="w-9 h-9 rounded-xl bg-[#E05A16] hover:bg-[#C24A0E] text-white flex items-center justify-center cursor-pointer transition-colors"
+                              >
+                                <Check className="w-4 h-4 stroke-[2.5]" />
+                              </button>
+                              <button
+                                type="button"
+                                title="Cancel delete"
+                                aria-label="Cancel delete"
+                                onClick={() => setConfirmDeleteBillId(null)}
+                                className="w-9 h-9 rounded-xl bg-white dark:bg-[#192320] text-[#5B6472] dark:text-[#9CA7B5] flex items-center justify-center border border-[#111827]/10 dark:border-white/10 cursor-pointer"
+                              >
+                                <X className="w-4 h-4" />
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              {onCrossCheckBill && !excluded && (b.lineItems || []).length > 0 && (
+                                <button
+                                  type="button"
+                                  title="Check bill items"
+                                  aria-label={`Check items for ${b.shopName || 'bill'}`}
+                                  onClick={() => onCrossCheckBill(b)}
+                                  className="w-9 h-9 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white flex items-center justify-center cursor-pointer transition-colors"
+                                >
+                                  <ListChecks className="w-4 h-4" />
+                                </button>
+                              )}
+                              {onInspectBill && (
+                                <button
+                                  type="button"
+                                  title={!mathOk && !excluded ? 'Fix bill total' : 'Edit bill'}
+                                  aria-label={!mathOk && !excluded ? `Fix ${b.shopName || 'bill'}` : `Edit ${b.shopName || 'bill'}`}
+                                  onClick={() => onInspectBill(b)}
+                                  className={`w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer transition-colors ${
+                                    !mathOk && !excluded
+                                      ? 'bg-red-600 hover:bg-red-700 text-white'
+                                      : 'bg-white dark:bg-[#192320] text-[#111827] dark:text-[#F3F6FA] border border-[#111827]/10 dark:border-white/10 hover:bg-[#0A5C48]/10'
+                                  }`}
+                                >
+                                  <Pencil className="w-4 h-4" />
+                                </button>
+                              )}
+                              {onDeleteBill && (
+                                <button
+                                  type="button"
+                                  title="Delete bill"
+                                  aria-label={`Delete ${b.shopName || 'bill'}`}
+                                  onClick={() => setConfirmDeleteBillId(b.id)}
+                                  className="w-9 h-9 rounded-xl bg-white dark:bg-[#192320] text-[#C24A0E] dark:text-[#FFB48C] border border-[#111827]/10 dark:border-white/10 hover:bg-[#E05A16]/12 flex items-center justify-center cursor-pointer transition-colors"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
+                            </>
                           )}
                         </div>
                       </div>
@@ -3191,30 +3310,38 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
           })()}
 
           {showExtraItemForm && (
-            <form onSubmit={handleAddExtraItem} className="super-card rounded-3xl p-4 space-y-3">
-              <p className="text-xs font-bold">Add an extra item not in your original list</p>
+            <form onSubmit={handleAddExtraItem} className="super-card rounded-3xl p-4 space-y-2.5 sm-fade-up">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold">Add an extra item while shopping</p>
+                <button
+                  type="button"
+                  onClick={() => setShowExtraItemForm(false)}
+                  aria-label="Close extra item form"
+                  className="w-7 h-7 rounded-lg flex items-center justify-center text-[#5B6472] hover:bg-[#F4F6F9] dark:hover:bg-[#0D1218] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
               <div className="grid grid-cols-12 gap-2">
                 <input
                   type="text"
+                  autoFocus
                   value={extraName}
                   onChange={(e) => setExtraName(e.target.value)}
-                  placeholder="Item name *"
-                  className="col-span-12 sm:col-span-5 min-h-[42px] px-3 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-sm"
+                  placeholder="Item name * (e.g. r.oil)"
+                  className="col-span-12 sm:col-span-5 min-h-[40px] px-3 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-sm"
                 />
-                <input
-                  type="number"
-                  inputMode="decimal"
-                  min="0"
-                  step="any"
-                  value={extraQty}
-                  onChange={(e) => setExtraQty(e.target.value)}
+                <ClearableNumberInput
+                  value={Number(extraQty) || 0}
+                  onValueChange={(next) => setExtraQty(next > 0 ? String(next) : '')}
                   placeholder="Qty *"
-                  className="col-span-4 sm:col-span-2 min-h-[42px] px-2.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-sm tabular-nums"
+                  aria-label="Extra item quantity"
+                  className="col-span-4 sm:col-span-2 min-h-[40px] px-2.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-sm tabular-nums"
                 />
                 <select
                   value={extraUnit}
                   onChange={(e) => setExtraUnit(e.target.value)}
-                  className="col-span-4 sm:col-span-2 min-h-[42px] px-2 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-xs"
+                  className="col-span-4 sm:col-span-2 min-h-[40px] px-2 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-xs"
                 >
                   {STANDARD_UNITS.map((u) => (
                     <option key={u} value={u}>
@@ -3222,15 +3349,12 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                     </option>
                   ))}
                 </select>
-                <input
-                  type="number"
-                  inputMode="decimal"
-                  min="0"
-                  step="any"
-                  value={extraAmount}
-                  onChange={(e) => setExtraAmount(e.target.value)}
+                <ClearableNumberInput
+                  value={Number(extraAmount) || 0}
+                  onValueChange={(next) => setExtraAmount(next > 0 ? String(next) : '')}
                   placeholder="₹ Paid *"
-                  className="col-span-4 sm:col-span-3 min-h-[42px] px-2.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-sm tabular-nums"
+                  aria-label="Extra item amount paid"
+                  className="col-span-4 sm:col-span-3 min-h-[40px] px-2.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-sm tabular-nums"
                 />
               </div>
               <div className="flex flex-wrap gap-2 justify-between items-center">
@@ -3239,14 +3363,23 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                   value={extraShop}
                   onChange={(e) => setExtraShop(e.target.value)}
                   placeholder="Shop name (optional)"
-                  className="flex-1 min-w-[160px] min-h-[40px] px-3 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-xs"
+                  className="flex-1 min-w-[140px] min-h-[38px] px-3 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-xs"
                 />
-                <button
-                  type="submit"
-                  className="min-h-[40px] px-5 rounded-xl bg-[#0A5C48] text-white text-xs font-bold cursor-pointer"
-                >
-                  Add to checklist
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowExtraItemForm(false)}
+                    className="min-h-[38px] px-3 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-xs font-semibold text-[#5B6472] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="min-h-[38px] px-4 rounded-xl bg-[#0A5C48] text-white text-xs font-bold cursor-pointer"
+                  >
+                    Add
+                  </button>
+                </div>
               </div>
             </form>
           )}
@@ -3268,6 +3401,11 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                 return true;
               })
               .sort((a, b) => {
+                // Keep newly added extra item at the top briefly so the user sees it immediately
+                if (highlightedShopItemId) {
+                  if (a.id === highlightedShopItemId) return -1;
+                  if (b.id === highlightedShopItemId) return 1;
+                }
                 const aPend = a.status === 'pending' ? 0 : 1;
                 const bPend = b.status === 'pending' ? 0 : 1;
                 return aPend - bPend;
@@ -3469,9 +3607,15 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                           )}
 
                           <div
-                            className={`relative bg-white dark:bg-[#151C25] p-4 space-y-3 transition-transform ${
-                              isSwiping ? 'duration-0' : 'duration-200'
-                            } ${bought ? 'bg-[#0A5C48]/[0.03] dark:bg-[#5FD1B6]/[0.03]' : ''}`}
+                            className={`relative p-4 space-y-3 transition-all ${
+                              isSwiping ? 'duration-0' : 'duration-300'
+                            } ${
+                              highlightedShopItemId === item.id
+                                ? 'bg-emerald-50 dark:bg-emerald-950/45 ring-2 ring-inset ring-emerald-500/60'
+                                : bought
+                                ? 'bg-[#0A5C48]/[0.03] dark:bg-[#5FD1B6]/[0.03]'
+                                : 'bg-white dark:bg-[#151C25]'
+                            }`}
                             style={swipeOffset > 0 ? { transform: `translateX(${swipeOffset}px)` } : undefined}
                           >
                             <div className="flex items-start justify-between gap-3">
@@ -3502,6 +3646,11 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                                       label={ITEM_STATUS_LABELS[item.status]}
                                       iconVariant={!pCheck.valid && item.status !== 'pending' ? 'alert' : 'default'}
                                     />
+                                    {item.notes?.toLowerCase().includes('added while shopping') && (
+                                      <span className="text-[10px] font-bold text-sky-700 dark:text-sky-300">
+                                        · Extra
+                                      </span>
+                                    )}
                                     {item.status === 'pending' && bestDeal && (
                                       <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 text-[11px] font-semibold tabular-nums">
                                         Best: {formatINR(bestDeal.pricePerBaseUnit)}/{bestDeal.baseUnit} @ {bestDeal.shopName}
@@ -3515,16 +3664,23 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                                   )}
                                 </div>
                               </div>
-                              <div className="text-right shrink-0">
+                              <div className="flex items-center gap-2 shrink-0">
                                 <p className="text-sm font-extrabold tabular-nums">
                                   {bought ? formatINR(item.actualTotal) : '—'}
                                 </p>
                                 <button
                                   type="button"
                                   onClick={() => setExpandedShopItemId(expandedShopItemId === item.id ? null : item.id)}
-                                  className="text-xs font-semibold text-[#0A5C48] dark:text-[#5FD1B6] mt-0.5 cursor-pointer"
+                                  title={expanded ? 'Hide actual purchased details' : 'Actual Purchased'}
+                                  aria-label={expanded ? `Hide actual purchased details for ${item.name}` : `Actual Purchased for ${item.name}`}
+                                  aria-expanded={expanded}
+                                  className={`w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer transition-colors ${
+                                    expanded
+                                      ? 'bg-indigo-600 text-white shadow-xs'
+                                      : 'bg-indigo-50 dark:bg-indigo-950/40 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-700/40'
+                                  }`}
                                 >
-                                  {expanded ? 'Hide' : 'Update'}
+                                  {expanded ? <ChevronUp className="w-4 h-4" /> : <ShoppingBag className="w-4 h-4" />}
                                 </button>
                               </div>
                             </div>
@@ -3721,95 +3877,150 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
         </div>
       )}
 
-      {/* ==================== STAGE 4: BILLS & FINAL REVIEW ==================== */}
+      {/* ==================== STAGE 4: SUMMARY HERO + COLLAPSIBLE REVIEW ==================== */}
       {stage === 4 && (
-        <div className="max-w-3xl mx-auto space-y-5">
-          {/* Quick 4-metric trip summary strip */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-            <div className="super-card rounded-2xl p-3.5">
-              <p className="text-[11px] font-medium text-[#5B6472] dark:text-[#9CA7B5]">Estimated</p>
-              <p className="text-lg font-extrabold tabular-nums mt-0.5 text-[#111827] dark:text-[#F3F6FA]">
-                {formatINR(totalEstimated)}
-              </p>
-            </div>
-            <div className="super-card rounded-2xl p-3.5">
-              <p className="text-[11px] font-medium text-[#5B6472] dark:text-[#9CA7B5]">Actual spend</p>
-              <p className="text-lg font-extrabold tabular-nums mt-0.5 text-[#0A5C48] dark:text-[#5FD1B6]">
-                {formatINR(finalTotalToUse)}
-              </p>
-            </div>
-            <div className="super-card rounded-2xl p-3.5">
-              <p className="text-[11px] font-medium text-[#5B6472] dark:text-[#9CA7B5]">Bought / Missed</p>
-              <p className="text-lg font-extrabold tabular-nums mt-0.5 text-[#111827] dark:text-[#F3F6FA]">
-                {shopCheck.purchasedCount} / {Math.max(0, tripItems.length - shopCheck.purchasedCount)}
-              </p>
-            </div>
-            <div className="super-card rounded-2xl p-3.5">
-              <p className="text-[11px] font-medium text-[#5B6472] dark:text-[#9CA7B5]">
-                {totalEstimated - finalTotalToUse >= 0 ? 'Net saved' : 'Over estimate'}
-              </p>
-              <p
-                className={`text-lg font-extrabold tabular-nums mt-0.5 ${
-                  totalEstimated - finalTotalToUse >= 0
-                    ? 'text-[#0A5C48] dark:text-[#5FD1B6]'
-                    : 'text-[#C24A0E] dark:text-[#FFB48C]'
-                }`}
-              >
-                {formatINR(Math.abs(totalEstimated - finalTotalToUse))}
-              </p>
-            </div>
-          </div>
+        <div className="max-w-3xl mx-auto space-y-3.5">
+          {/* Gradient Summary Hero Card */}
+          {(() => {
+            const hasLocal = localBasketSummary.pricedCount > 0;
+            const estDiff = totalEstimated - finalTotalToUse;
+            const estPct = totalEstimated > 0 ? Math.round((Math.abs(estDiff) / totalEstimated) * 100) : 0;
+            const boughtPct = tripItems.length > 0 ? Math.min(100, Math.round((shopCheck.purchasedCount / tripItems.length) * 100)) : 0;
 
-          {/* Attached Bills Section (multi-receipt, multi-shop, strict math gate) */}
-          <section id="stage-4-bills" className="super-card rounded-3xl p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="text-base font-extrabold">Trip bills ({sessionBills.length})</h2>
-                <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] mt-0.5">
-                  Upload multiple photos or PDFs from different shops. Small shop rounding (±₹1) is accepted automatically.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={onOpenScanner}
-                  className="min-h-[42px] px-4 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                >
-                  <ScanLine className="w-4 h-4" />
-                  Add / Scan bills
-                </button>
-              </div>
-            </div>
-
-            {/* Multi-shop consolidation strip */}
-            {accounting.shopsBreakdown.length > 0 && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                {accounting.shopsBreakdown.map((shop) => (
-                  <div
-                    key={shop.shopName}
-                    className="rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] px-3 py-2.5 flex items-center justify-between gap-2 text-xs"
+            return (
+              <section className="rounded-3xl bg-gradient-to-br from-[#0A5C48] via-teal-800 to-indigo-900 text-white p-5 shadow-lg space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-bold text-white/75">
+                      Final Review · {formatDateShort(activeSession.tripDate)}
+                    </p>
+                    <h2 className="text-xl font-extrabold leading-tight truncate mt-0.5">
+                      {activeSession.title}
+                    </h2>
+                  </div>
+                  <span
+                    className={`shrink-0 px-3 py-1.5 rounded-xl text-xs font-extrabold tabular-nums ${
+                      estDiff >= 0 ? 'bg-emerald-400/20 text-emerald-100' : 'bg-amber-400/25 text-amber-100'
+                    }`}
                   >
-                    <div className="min-w-0">
-                      <p className="font-bold truncate">{shop.shopName}</p>
-                      <p className="text-[11px] text-[#5B6472] tabular-nums">
-                        {shop.verifiedCount}/{shop.billCount - shop.excludedCount} verified
-                        {shop.needsActionCount > 0 ? ` · ${shop.needsActionCount} pending` : ''}
-                      </p>
-                    </div>
-                    <p className="font-extrabold tabular-nums text-[#0A5C48] dark:text-[#5FD1B6] shrink-0">
-                      {formatINR(fromPaise(shop.verifiedTotalPaise))}
+                    {estDiff === 0
+                      ? 'On budget'
+                      : `${estDiff > 0 ? 'Saved' : 'Over'} ${formatINR(Math.abs(estDiff))}${estPct > 0 ? ` (${estPct}%)` : ''}`}
+                  </span>
+                </div>
+
+                {/* Compact KPI Trio */}
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="rounded-2xl bg-white/10 px-3 py-2.5">
+                    <p className="text-[10px] font-semibold text-white/70">Actual Spend</p>
+                    <p className="text-base sm:text-lg font-extrabold tabular-nums mt-0.5 truncate">
+                      {formatINR(finalTotalToUse)}
                     </p>
                   </div>
-                ))}
-              </div>
-            )}
+                  <div className="rounded-2xl bg-white/10 px-3 py-2.5">
+                    <p className="text-[10px] font-semibold text-white/70">Estimate</p>
+                    <p className="text-base sm:text-lg font-extrabold tabular-nums mt-0.5 truncate">
+                      {formatINR(totalEstimated)}
+                    </p>
+                  </div>
+                  <div className="rounded-2xl bg-white/10 px-3 py-2.5">
+                    <p className="text-[10px] font-semibold text-white/70">
+                      {hasLocal ? 'Local Rate' : 'Bills'}
+                    </p>
+                    <p className="text-base sm:text-lg font-extrabold tabular-nums mt-0.5 truncate">
+                      {hasLocal ? formatINR(localBasketSummary.total) : `${sessionBills.length}`}
+                    </p>
+                  </div>
+                </div>
 
-            {sessionBills.length === 0 ? (
-              <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] bg-[#F4F6F9] dark:bg-[#0D1218] rounded-2xl p-4">
-                No receipts attached yet. Tap <strong>Add / Scan bills</strong> to upload one or more receipts, or confirm manual spending without a bill below.
-              </p>
-            ) : (
-              <div className="divide-y divide-[#111827]/7 dark:divide-white/8 rounded-2xl bg-[#F4F6F9] dark:bg-[#0D1218] px-4">
+                {/* Bought progress bar */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-white/85 tabular-nums">
+                    <span>{shopCheck.purchasedCount} of {tripItems.length} items bought</span>
+                    <span>{sessionBills.length} bill{sessionBills.length === 1 ? '' : 's'} attached</span>
+                  </div>
+                  <div className="h-2 rounded-full bg-white/15 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-emerald-300 to-sky-300 transition-transform duration-300 origin-left"
+                      style={{ transform: `scaleX(${Math.max(0.02, boughtPct / 100)})` }}
+                    />
+                  </div>
+                </div>
+              </section>
+            );
+          })()}
+
+          {/* Collapsible Scanned Bills Card */}
+          <section id="stage-4-bills" className="super-card rounded-3xl overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowFinishBills((v) => !v)}
+              aria-expanded={showFinishBills}
+              className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left cursor-pointer hover:bg-sky-50/40 dark:hover:bg-sky-950/20 transition-colors"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-sky-100 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 flex items-center justify-center shrink-0">
+                  <ReceiptText className="w-4.5 h-4.5" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-extrabold text-[#111827] dark:text-[#F3F6FA]">
+                    Scanned Bills ({sessionBills.length})
+                  </p>
+                  <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] tabular-nums truncate">
+                    {sessionBills.length > 0
+                      ? `${billsCheck.verifiedBills.length} verified · Total ${formatINR(verifiedBillsTotal)}`
+                      : 'No receipts attached yet'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="w-8 h-8 rounded-lg bg-[#F4F6F9] dark:bg-[#0D1218] flex items-center justify-center text-[#5B6472]">
+                  {showFinishBills ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                </span>
+              </div>
+            </button>
+
+            {(showFinishBills || sessionBills.some((b) => !isBillExcluded(b) && (b.status === 'needs_correction' || validateSavedBillMath(b).status === 'mismatch'))) && (
+              <div className="px-5 pb-5 pt-1 border-t border-[#111827]/6 dark:border-white/8 space-y-3.5">
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={onOpenScanner}
+                    className="min-h-[38px] px-3.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shadow-xs"
+                  >
+                    <ScanLine className="w-4 h-4" />
+                    Add / Scan bills
+                  </button>
+                </div>
+
+                {accounting.shopsBreakdown.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {accounting.shopsBreakdown.map((shop) => (
+                      <div
+                        key={shop.shopName}
+                        className="rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] px-3 py-2.5 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-bold truncate">{shop.shopName}</p>
+                          <p className="text-[11px] text-[#5B6472] tabular-nums">
+                            {shop.verifiedCount}/{shop.billCount - shop.excludedCount} verified
+                            {shop.needsActionCount > 0 ? ` · ${shop.needsActionCount} pending` : ''}
+                          </p>
+                        </div>
+                        <p className="font-extrabold tabular-nums text-sky-700 dark:text-sky-300 shrink-0">
+                          {formatINR(fromPaise(shop.verifiedTotalPaise))}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {sessionBills.length === 0 ? (
+                  <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] bg-[#F4F6F9] dark:bg-[#0D1218] rounded-2xl p-4">
+                    No receipts attached yet. Tap <strong>Add / Scan bills</strong> to upload receipts, or confirm manual spending below.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[#111827]/7 dark:divide-white/8 rounded-2xl bg-[#F4F6F9] dark:bg-[#0D1218] px-4">
                 {sessionBills.map((b) => {
                   const excluded = isBillExcluded(b);
                   const mathCheck = validateSavedBillMath(b);
@@ -3852,87 +4063,115 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                         </p>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2">
-                        {onCrossCheckBill && !excluded && (b.lineItems || []).length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => onCrossCheckBill(b)}
-                            className="min-h-[34px] px-3 rounded-lg bg-[#0A5C48]/10 hover:bg-[#0A5C48]/20 text-[#0A5C48] dark:text-[#5FD1B6] text-xs font-bold cursor-pointer"
-                          >
-                            Cross-check items
-                          </button>
-                        )}
-                        {onInspectBill && (
-                          <button
-                            type="button"
-                            onClick={() => onInspectBill(b)}
-                            className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold cursor-pointer ${
-                              !mathOk && !excluded
-                                ? 'bg-red-600 hover:bg-red-700 text-white'
-                                : 'bg-white dark:bg-[#151C25] text-[#111827] dark:text-[#F3F6FA]'
-                            }`}
-                          >
-                            {!mathOk && !excluded ? 'Correct & verify' : 'Review / Edit'}
-                          </button>
-                        )}
-                        {onUpdateBill && b.status !== 'verified' && !excluded && mathOk && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void onUpdateBill(b, { status: 'verified', includedInActual: true })
-                            }
-                            className="min-h-[34px] px-3 rounded-lg bg-[#0A5C48] text-white text-xs font-semibold cursor-pointer"
-                          >
-                            Verify bill
-                          </button>
-                        )}
-                        {onUpdateBill && !excluded && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void onUpdateBill(b, { status: 'excluded' as BillStatus, includedInActual: false })
-                            }
-                            className="min-h-[34px] px-3 rounded-lg bg-white dark:bg-[#151C25] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Ban className="w-3.5 h-3.5" />
-                            Exclude
-                          </button>
-                        )}
-                        {onUpdateBill && excluded && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void onUpdateBill(b, {
-                                status: mathOk ? 'pending_review' : 'needs_correction',
-                                includedInActual: true,
-                              })
-                            }
-                            className="min-h-[34px] px-3 rounded-lg bg-white dark:bg-[#151C25] text-xs font-semibold cursor-pointer"
-                          >
-                            Restore
-                          </button>
-                        )}
-                        {onDeleteBill &&
-                          (confirmDeleteBillId === b.id ? (
+                      {/* Modern icon-only bill actions in Stage 4 */}
+                      <div className="flex items-center justify-end gap-1.5">
+                        {confirmDeleteBillId === b.id && onDeleteBill ? (
+                          <>
                             <button
                               type="button"
+                              title="Confirm delete"
+                              aria-label={`Confirm delete ${b.shopName || 'bill'}`}
                               onClick={async () => {
                                 await onDeleteBill(b);
                                 setConfirmDeleteBillId(null);
                               }}
-                              className="min-h-[34px] px-3 rounded-lg bg-[#E05A16] text-white text-xs font-semibold cursor-pointer"
+                              className="w-9 h-9 rounded-xl bg-[#E05A16] hover:bg-[#C24A0E] text-white flex items-center justify-center cursor-pointer"
                             >
-                              Confirm delete
+                              <Check className="w-4 h-4 stroke-[2.5]" />
                             </button>
-                          ) : (
                             <button
                               type="button"
-                              onClick={() => setConfirmDeleteBillId(b.id)}
-                              className="min-h-[34px] px-2.5 rounded-lg text-xs font-semibold text-[#C24A0E] cursor-pointer"
+                              title="Cancel delete"
+                              aria-label="Cancel delete"
+                              onClick={() => setConfirmDeleteBillId(null)}
+                              className="w-9 h-9 rounded-xl bg-white dark:bg-[#151C25] text-[#5B6472] border border-[#111827]/10 dark:border-white/10 flex items-center justify-center cursor-pointer"
                             >
-                              Delete
+                              <X className="w-4 h-4" />
                             </button>
-                          ))}
+                          </>
+                        ) : (
+                          <>
+                            {onCrossCheckBill && !excluded && (b.lineItems || []).length > 0 && (
+                              <button
+                                type="button"
+                                title="Check bill items"
+                                aria-label={`Check items for ${b.shopName || 'bill'}`}
+                                onClick={() => onCrossCheckBill(b)}
+                                className="w-9 h-9 rounded-xl bg-[#0A5C48]/12 hover:bg-[#0A5C48]/22 text-[#0A5C48] dark:text-[#5FD1B6] flex items-center justify-center cursor-pointer"
+                              >
+                                <ListChecks className="w-4 h-4" />
+                              </button>
+                            )}
+                            {onInspectBill && (
+                              <button
+                                type="button"
+                                title={!mathOk && !excluded ? 'Correct & verify bill' : 'Edit bill'}
+                                aria-label={!mathOk && !excluded ? `Correct ${b.shopName || 'bill'}` : `Edit ${b.shopName || 'bill'}`}
+                                onClick={() => onInspectBill(b)}
+                                className={`w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer ${
+                                  !mathOk && !excluded
+                                    ? 'bg-red-600 hover:bg-red-700 text-white'
+                                    : 'bg-white dark:bg-[#151C25] text-[#111827] dark:text-[#F3F6FA] border border-[#111827]/10 dark:border-white/10'
+                                }`}
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                            )}
+                            {onUpdateBill && b.status !== 'verified' && !excluded && mathOk && (
+                              <button
+                                type="button"
+                                title="Verify bill"
+                                aria-label={`Verify ${b.shopName || 'bill'}`}
+                                onClick={() =>
+                                  void onUpdateBill(b, { status: 'verified', includedInActual: true })
+                                }
+                                className="w-9 h-9 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white flex items-center justify-center cursor-pointer"
+                              >
+                                <CheckCircle2 className="w-4 h-4" />
+                              </button>
+                            )}
+                            {onUpdateBill && !excluded && (
+                              <button
+                                type="button"
+                                title="Exclude bill from total"
+                                aria-label={`Exclude ${b.shopName || 'bill'}`}
+                                onClick={() =>
+                                  void onUpdateBill(b, { status: 'excluded' as BillStatus, includedInActual: false })
+                                }
+                                className="w-9 h-9 rounded-xl bg-white dark:bg-[#151C25] text-[#5B6472] border border-[#111827]/10 dark:border-white/10 flex items-center justify-center cursor-pointer"
+                              >
+                                <Ban className="w-4 h-4" />
+                              </button>
+                            )}
+                            {onUpdateBill && excluded && (
+                              <button
+                                type="button"
+                                title="Restore bill"
+                                aria-label={`Restore ${b.shopName || 'bill'}`}
+                                onClick={() =>
+                                  void onUpdateBill(b, {
+                                    status: mathOk ? 'pending_review' : 'needs_correction',
+                                    includedInActual: true,
+                                  })
+                                }
+                                className="w-9 h-9 rounded-xl bg-white dark:bg-[#151C25] text-[#0A5C48] border border-[#111827]/10 dark:border-white/10 flex items-center justify-center cursor-pointer"
+                              >
+                                <RotateCcw className="w-4 h-4" />
+                              </button>
+                            )}
+                            {onDeleteBill && (
+                              <button
+                                type="button"
+                                title="Delete bill"
+                                aria-label={`Delete ${b.shopName || 'bill'}`}
+                                onClick={() => setConfirmDeleteBillId(b.id)}
+                                className="w-9 h-9 rounded-xl bg-white dark:bg-[#151C25] text-[#C24A0E] dark:text-[#FFB48C] border border-[#111827]/10 dark:border-white/10 hover:bg-[#E05A16]/12 flex items-center justify-center cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </>
+                        )}
                       </div>
                     </div>
                   );
@@ -3958,63 +4197,114 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                 </div>
               </details>
             )}
+              </div>
+            )}
           </section>
 
-          {/* Individual Item Estimated vs Actual Comparison */}
-          <ItemComparisonPanel
-            summary={itemComparison}
-            title="Item-by-item estimated vs actual"
-          />
-
-          {/* Consolidated Accounting & Completion */}
-          <section className="super-card rounded-3xl p-6 space-y-5">
-            <div>
-              <h2 className="text-lg font-extrabold">Consolidated accounting &amp; finish trip</h2>
-              <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] mt-0.5">
-                {activeSession.title} · {formatDateShort(activeSession.tripDate)}
-              </p>
-            </div>
-
-            {/* Explainable consolidated breakdown */}
-            <div className="rounded-2xl bg-[#F4F6F9] dark:bg-[#0D1218] p-4 space-y-2 text-xs tabular-nums">
-              <div className="flex justify-between">
-                <span className="text-[#5B6472] dark:text-[#9CA7B5]">Total purchased item amount (recorded)</span>
-                <span className="font-bold">{formatINR(totalPurchasedItems, true)}</span>
+          {/* Collapsible Item-by-Item Comparison Card */}
+          <section className="super-card rounded-3xl overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowFinishItems((v) => !v)}
+              aria-expanded={showFinishItems}
+              className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left cursor-pointer hover:bg-indigo-50/40 dark:hover:bg-indigo-950/20 transition-colors"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-indigo-100 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 flex items-center justify-center shrink-0">
+                  <Scale className="w-4.5 h-4.5" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-extrabold text-[#111827] dark:text-[#F3F6FA]">
+                    Item-by-Item Check ({itemComparison.rows.length})
+                  </p>
+                  <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] tabular-nums truncate">
+                    Bought {shopCheck.purchasedCount} · Missed {Math.max(0, tripItems.length - shopCheck.purchasedCount)}
+                  </p>
+                </div>
               </div>
-              {verifiedBillsTotal > 0 && (
-                <>
-                  <div className="flex justify-between text-[#5B6472] dark:text-[#9CA7B5] pl-3">
-                    <span>↳ Matched to verified bills (not double-counted)</span>
-                    <span>{formatINR(matchedBillItemsTotal, true)}</span>
-                  </div>
+              <span className="w-8 h-8 rounded-lg bg-[#F4F6F9] dark:bg-[#0D1218] flex items-center justify-center text-[#5B6472] shrink-0">
+                {showFinishItems ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </span>
+            </button>
+            {showFinishItems && (
+              <div className="border-t border-[#111827]/6 dark:border-white/8">
+                <ItemComparisonPanel
+                  summary={itemComparison}
+                  title="Estimated vs actual per item"
+                />
+              </div>
+            )}
+          </section>
+
+          {/* Collapsible Price Breakdown & Final Completion Card */}
+          <section className="super-card rounded-3xl overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowFinishAccounting((v) => !v)}
+              aria-expanded={showFinishAccounting}
+              className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left cursor-pointer hover:bg-emerald-50/40 dark:hover:bg-emerald-950/20 transition-colors"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
+                  <Wallet className="w-4.5 h-4.5" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-extrabold text-[#111827] dark:text-[#F3F6FA]">
+                    Price Breakdown &amp; Adjustments
+                  </p>
+                  <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] tabular-nums truncate">
+                    Final total: {formatINR(finalTotalToUse, true)}
+                    {hasManualAdjustment ? ' · Manual override' : ''}
+                  </p>
+                </div>
+              </div>
+              <span className="w-8 h-8 rounded-lg bg-[#F4F6F9] dark:bg-[#0D1218] flex items-center justify-center text-[#5B6472] shrink-0">
+                {showFinishAccounting ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </span>
+            </button>
+
+            <div className="px-5 pb-5 pt-2 border-t border-[#111827]/6 dark:border-white/8 space-y-4">
+              {showFinishAccounting && (
+                <div className="rounded-2xl bg-[#F4F6F9] dark:bg-[#0D1218] p-4 space-y-2 text-xs tabular-nums">
                   <div className="flex justify-between">
-                    <span className="text-[#5B6472] dark:text-[#9CA7B5]">Total verified bill amount ({billsCheck.verifiedBills.length} bill{billsCheck.verifiedBills.length === 1 ? '' : 's'})</span>
-                    <span className="font-bold text-[#0A5C48] dark:text-[#5FD1B6]">{formatINR(verifiedBillsTotal, true)}</span>
+                    <span className="text-[#5B6472] dark:text-[#9CA7B5]">Total purchased item amount (recorded)</span>
+                    <span className="font-bold">{formatINR(totalPurchasedItems, true)}</span>
                   </div>
-                  <div className="flex justify-between text-[#5B6472] dark:text-[#9CA7B5] pl-3">
-                    <span>↳ Unmatched bill portion (extra items, GST, round-off)</span>
-                    <span>{formatINR(unmatchedBillAmountTotal, true)}</span>
+                  {verifiedBillsTotal > 0 && (
+                    <>
+                      <div className="flex justify-between text-[#5B6472] dark:text-[#9CA7B5] pl-3">
+                        <span>↳ Matched to verified bills (not double-counted)</span>
+                        <span>{formatINR(matchedBillItemsTotal, true)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[#5B6472] dark:text-[#9CA7B5]">Total verified bill amount ({billsCheck.verifiedBills.length} bill{billsCheck.verifiedBills.length === 1 ? '' : 's'})</span>
+                        <span className="font-bold text-emerald-700 dark:text-emerald-300">{formatINR(verifiedBillsTotal, true)}</span>
+                      </div>
+                      <div className="flex justify-between text-[#5B6472] dark:text-[#9CA7B5] pl-3">
+                        <span>↳ Unmatched bill portion (extra items, GST, round-off)</span>
+                        <span>{formatINR(unmatchedBillAmountTotal, true)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[#5B6472] dark:text-[#9CA7B5]">Unbilled purchased items (no bill attached)</span>
+                        <span className="font-bold">{formatINR(unbilledItemsTotal, true)}</span>
+                      </div>
+                    </>
+                  )}
+                  {hasManualAdjustment && (
+                    <div className="flex justify-between text-amber-700 dark:text-amber-300">
+                      <span>Manual adjustment</span>
+                      <span className="font-bold">
+                        {finalTotalToUse - calculatedActual >= 0 ? '+' : '-'}
+                        {formatINR(Math.abs(finalTotalToUse - calculatedActual), true)}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex justify-between pt-2 border-t border-[#111827]/10 dark:border-white/10 text-sm font-extrabold">
+                    <span>Final confirmed expenditure</span>
+                    <span>{formatINR(finalTotalToUse, true)}</span>
                   </div>
-                  <div className="flex justify-between">
-                    <span className="text-[#5B6472] dark:text-[#9CA7B5]">Unbilled purchased items (no bill attached)</span>
-                    <span className="font-bold">{formatINR(unbilledItemsTotal, true)}</span>
-                  </div>
-                </>
-              )}
-              {hasManualAdjustment && (
-                <div className="flex justify-between text-[#C24A0E] dark:text-[#FFB48C]">
-                  <span>Manual adjustment</span>
-                  <span className="font-bold">
-                    {finalTotalToUse - calculatedActual >= 0 ? '+' : '-'}
-                    {formatINR(Math.abs(finalTotalToUse - calculatedActual), true)}
-                  </span>
                 </div>
               )}
-              <div className="flex justify-between pt-2 border-t border-[#111827]/10 dark:border-white/10 text-sm font-extrabold">
-                <span>Final confirmed expenditure</span>
-                <span>{formatINR(finalTotalToUse, true)}</span>
-              </div>
-            </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
@@ -4206,6 +4496,7 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
                 );
               })()}
             </div>
+            </div>
           </section>
         </div>
       )}
@@ -4248,6 +4539,103 @@ export const ShoppingView: React.FC<ShoppingViewProps> = ({
         showRemainingToggle={shareSheetMode === 'list'}
         onCopied={onNotify}
       />
+
+      {/* Repeated Item Confirmation Modal (Combine vs Keep Separate — asks every time) */}
+      {repeatPrompt && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="repeat-item-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
+        >
+          <div className="w-full max-w-sm rounded-3xl bg-white dark:bg-[#151C25] border border-[#111827]/10 dark:border-white/10 p-5 shadow-2xl space-y-4">
+            <div className="space-y-1">
+              <h3 id="repeat-item-title" className="text-base font-extrabold text-[#111827] dark:text-[#F3F6FA]">
+                Item already in this trip
+              </h3>
+              <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] leading-relaxed">
+                <strong className="text-[#111827] dark:text-[#F3F6FA]">{repeatPrompt.existing.name}</strong>{' '}
+                is already listed as{' '}
+                <strong className="tabular-nums text-[#111827] dark:text-[#F3F6FA]">
+                  {repeatPrompt.existing.quantity > 0
+                    ? `${repeatPrompt.existing.quantity} ${repeatPrompt.existing.unit}`
+                    : 'draft'}
+                </strong>
+                . You are adding{' '}
+                <strong className="tabular-nums text-[#111827] dark:text-[#F3F6FA]">
+                  {repeatPrompt.incoming.quantity > 0
+                    ? `${repeatPrompt.incoming.quantity} ${repeatPrompt.incoming.unit}`
+                    : '1 ' + repeatPrompt.incoming.unit}
+                </strong>
+                .
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              {repeatPrompt.combined && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const p = repeatPrompt;
+                    setRepeatPrompt(null);
+                    setSaveState('saving');
+                    await onUpdateItemDetails(p.existing.id, {
+                      quantity: p.combined!.quantity,
+                      unit: p.combined!.unit,
+                    });
+                    if (p.clearManualAfter) {
+                      setItemName('');
+                      setItemQty('');
+                      setItemUnit('');
+                      setItemBrand('');
+                      setItemNotes('');
+                      setPrefilledEstUnitPrice(null);
+                      setItemNameTouched(false);
+                    }
+                    pulseSaved();
+                    onNotify?.(
+                      `Combined ${p.existing.name} to ${p.combined!.quantity} ${p.combined!.unit}`,
+                    );
+                  }}
+                  className="min-h-[44px] px-4 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-sm font-bold cursor-pointer tabular-nums"
+                >
+                  Combine → {repeatPrompt.combined.quantity} {repeatPrompt.combined.unit}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={async () => {
+                  const p = repeatPrompt;
+                  setRepeatPrompt(null);
+                  setSaveState('saving');
+                  await onAddItem(p.incoming);
+                  if (p.clearManualAfter) {
+                    setItemName('');
+                    setItemQty('');
+                    setItemUnit('');
+                    setItemBrand('');
+                    setItemNotes('');
+                    setPrefilledEstUnitPrice(null);
+                    setItemNameTouched(false);
+                  }
+                  pulseSaved();
+                  onNotify?.(`Kept "${p.incoming.name}" as a separate item`);
+                }}
+                className="min-h-[44px] px-4 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-[#111827] dark:text-[#F3F6FA] text-sm font-bold cursor-pointer"
+              >
+                Keep separate
+              </button>
+              <button
+                type="button"
+                onClick={() => setRepeatPrompt(null)}
+                className="min-h-[38px] text-xs font-semibold text-[#5B6472] dark:text-[#9CA7B5] cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

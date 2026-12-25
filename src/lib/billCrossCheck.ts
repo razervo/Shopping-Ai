@@ -8,6 +8,7 @@
 import type { Bill, BillLineItem, ItemStatus, ShoppingItem } from '../types';
 import { guessCategory, normalizeUnitName } from './units';
 import { isBillExcluded } from './validation';
+import { expandGroceryShorthand } from './groceryShorthand';
 
 export type CrossCheckCategory =
   | 'exact_match'
@@ -126,6 +127,85 @@ const TOKEN_ALIASES: Record<string, string> = {
   pcs: 'piece',
 };
 
+// Curated Indian household brand → canonical generic product mappings for bill matching.
+// Conflicting brands within the same product group are strictly kept separate.
+const BRAND_PRODUCT_GROUPS: Record<string, string[]> = {
+  toothpaste: ['colgate', 'pepsodent', 'sensodyne', 'closeup', 'close up', 'meswak', 'babool', 'promise', 'dant kanti', 'oral b'],
+  noodles: ['maggi', 'yippee', 'top ramen', 'wai wai'],
+  detergent: ['surf excel', 'surf', 'ariel', 'tide', 'rin', 'wheel', 'ghadi', 'henko', 'nirma'],
+  dishwash: ['vim', 'pril', 'exo'],
+  soap: ['lux', 'dove', 'lifebuoy', 'dettol', 'santoor', 'pears', 'cinthol', 'medimix', 'fiama', 'hamam', 'liril', 'godrej no 1'],
+  shampoo: ['pantene', 'sunsilk', 'clinic plus', 'tresemme', 'loreal', 'head shoulders', 'meera', 'chik'],
+  tea: ['red label', 'taj mahal', 'tata tea', 'wagh bakri', 'brooke bond', 'society tea', 'lipton', 'tetley'],
+  coffee: ['nescafe', 'bru', 'continental'],
+  biscuit: ['parle', 'parle g', 'britannia', 'good day', 'marie gold', 'oreo', 'bourbon', 'sunfeast', 'dark fantasy', 'krackjack', 'monaco'],
+  cleaner: ['harpic', 'lizol', 'colin', 'odonil', 'hit', 'mortien', 'mortein'],
+  oats: ['quaker'],
+  chips: ['lays', 'kurkure', 'bingo'],
+  ketchup: ['kissan', 'heinz'],
+  hair_oil: ['parachute', 'bajaj almond', 'navratna', 'indulekha', 'kesh king', 'dabur amla'],
+};
+
+function detectBrandGroups(raw: string): Array<{ group: string; brand: string }> {
+  const norm = ` ${String(raw || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;
+  const hits: Array<{ group: string; brand: string }> = [];
+  for (const [group, brands] of Object.entries(BRAND_PRODUCT_GROUPS)) {
+    for (const brand of brands) {
+      if (norm.includes(` ${brand} `)) {
+        hits.push({ group, brand });
+        break;
+      }
+    }
+  }
+  return hits;
+}
+
+function getBrandCanonicalScore(lineName: string, itemName: string, itemBrand?: string): {
+  score: number;
+  kind: 'exact' | 'alias' | 'fuzzy' | 'none';
+} | null {
+  const lineBrands = detectBrandGroups(lineName);
+  const itemCombined = `${itemBrand || ''} ${itemName}`.trim();
+  const itemBrands = detectBrandGroups(itemCombined);
+
+  for (const lb of lineBrands) {
+    const matchingGroupItemBrand = itemBrands.find((ib) => ib.group === lb.group);
+    if (matchingGroupItemBrand) {
+      if (matchingGroupItemBrand.brand === lb.brand) {
+        return { score: 0.94, kind: 'alias' };
+      }
+      return { score: 0, kind: 'none' };
+    }
+    const groupWord = lb.group.replace('_', ' ');
+    const itemNorm = ` ${itemName.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;
+    if (
+      itemNorm.includes(` ${groupWord} `) ||
+      (lb.group === 'hair_oil' && itemNorm.includes(' hair oil ')) ||
+      (lb.group === 'biscuit' && (itemNorm.includes(' biscuit ') || itemNorm.includes(' biscuits '))) ||
+      (lb.group === 'detergent' && (itemNorm.includes(' detergent ') || itemNorm.includes(' washing powder '))) ||
+      (lb.group === 'ketchup' && (itemNorm.includes(' sauce ') || itemNorm.includes(' ketchup ')))
+    ) {
+      return { score: 0.9, kind: 'alias' };
+    }
+  }
+
+  for (const ib of itemBrands) {
+    const groupWord = ib.group.replace('_', ' ');
+    const lineNorm = ` ${lineName.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;
+    if (
+      lineNorm.includes(` ${groupWord} `) ||
+      (ib.group === 'hair_oil' && lineNorm.includes(' hair oil ')) ||
+      (ib.group === 'biscuit' && (lineNorm.includes(' biscuit ') || lineNorm.includes(' biscuits '))) ||
+      (ib.group === 'detergent' && (lineNorm.includes(' detergent ') || lineNorm.includes(' washing powder '))) ||
+      (ib.group === 'ketchup' && (lineNorm.includes(' sauce ') || lineNorm.includes(' ketchup ')))
+    ) {
+      return { score: 0.88, kind: 'alias' };
+    }
+  }
+
+  return null;
+}
+
 const STOP_WORDS = new Set([
   'the',
   'and',
@@ -158,7 +238,8 @@ function normalizeText(raw: string): string {
 }
 
 function tokenizeName(raw: string): string[] {
-  const tokens = normalizeText(raw)
+  const expanded = expandGroceryShorthand(raw);
+  const tokens = normalizeText(expanded)
     .split(' ')
     .filter((t) => t.length >= 2 && !STOP_WORDS.has(t) && !/^\d+$/.test(t));
   return tokens.map((t) => TOKEN_ALIASES[t] || t);
@@ -186,8 +267,136 @@ export function convertQuantityBetweenUnits(
   return null;
 }
 
+const CATEGORY_HEAD_NOUNS = new Set([
+  'oil',
+  'dal',
+  'rice',
+  'chilli',
+  'pepper',
+  'bread',
+  'flour',
+  'atta',
+  'ghee',
+  'sugar',
+  'salt',
+  'tea',
+  'coffee',
+  'soap',
+  'shampoo',
+  'masala',
+  'powder',
+  'milk',
+  'sauce',
+  'beans',
+  'cream',
+  'biscuit',
+  'biscuits',
+  'noodle',
+  'noodles',
+  'paste',
+  'butter',
+  'cheese',
+  'paneer',
+  'juice',
+  'water',
+  'vinegar',
+  'seed',
+  'seeds',
+  'pulse',
+  'pulses',
+  'detergent',
+  'cleaner',
+  'tissue',
+  'brush',
+  'bag',
+  'bags',
+  'nuts',
+  'nut',
+  'mix',
+  'syrup',
+]);
+
+// Known subtype families where two distinct tokens represent different products (never duplicates)
+const SUBTYPE_FAMILIES: Array<Set<string>> = [
+  new Set([
+    'mustard',
+    'sarso',
+    'sarson',
+    'kachi',
+    'ghani',
+    'refined',
+    'sunflower',
+    'soyabean',
+    'soybean',
+    'soya',
+    'groundnut',
+    'peanut',
+    'coconut',
+    'olive',
+    'sesame',
+    'til',
+    'ricebran',
+    'canola',
+    'palm',
+    'corn',
+    'almond',
+    'castor',
+    'flaxseed',
+  ]),
+  new Set(['toor', 'moong', 'chana', 'masoor', 'urad', 'rajma', 'lobia', 'kabuli', 'kala', 'moth']),
+  new Set(['green', 'red', 'black', 'white', 'yellow', 'brown', 'pink', 'kashmiri', 'purple']),
+  new Set(['basmati', 'sona', 'masoori', 'kolam', 'idli', 'parboiled', 'boiled', 'ponni', 'jasmine', 'wild']),
+  new Set(['toned', 'skimmed', 'fullcream', 'cow', 'buffalo', 'oat', 'soy', 'condensed', 'evaporated', 'buttermilk']),
+  new Set(['rock', 'sendha', 'sea', 'iodised', 'iodized', 'kosher', 'himalayan', 'table']),
+  new Set(['bath', 'laundry', 'dish', 'dishwash', 'liquid', 'hand', 'body', 'face', 'bar']),
+  new Set(['garam', 'chaat', 'sambhar', 'sambar', 'pav', 'bhaji', 'biryani', 'chicken', 'meat', 'fish', 'kitchen', 'chole', 'rajma', 'curry', 'tandoori', 'maggi']),
+];
+
+function normalizeQualifierToken(t: string): string {
+  if (t === 'sarso' || t === 'sarson') return 'mustard';
+  if (t === 'soyabean' || t === 'soya') return 'soybean';
+  if (t === 'peanut') return 'groundnut';
+  if (t === 'til') return 'sesame';
+  if (t === 'iodized') return 'iodised';
+  if (t === 'sambar') return 'sambhar';
+  if (t === 'kachi' || t === 'ghani') return 'mustard';
+  return t;
+}
+
+function hasConflictingSubtype(setA: Set<string>, setB: Set<string>): boolean {
+  const onlyA = [...setA].filter((t) => !setB.has(t)).map(normalizeQualifierToken);
+  const onlyB = [...setB].filter((t) => !setA.has(t)).map(normalizeQualifierToken);
+  if (onlyA.length === 0 || onlyB.length === 0) return false;
+
+  // Check explicit subtype families (e.g., refined vs mustard, toor vs moong, green vs red)
+  for (const family of SUBTYPE_FAMILIES) {
+    const fA = new Set(onlyA.filter((t) => family.has(t)));
+    const fB = new Set(onlyB.filter((t) => family.has(t)));
+    if (fA.size > 0 && fB.size > 0) {
+      let overlap = false;
+      for (const a of fA) {
+        if (fB.has(a)) {
+          overlap = true;
+          break;
+        }
+      }
+      if (!overlap) return true;
+    }
+  }
+
+  // If the only overlap between two multi-word names is generic category head nouns
+  // (e.g., "Refined Oil" vs "Mustard Oil", "Tomato Soup" vs "Sweet Corn Soup"), treat as distinct
+  const shared = [...setA].filter((t) => setB.has(t));
+  if (shared.length > 0 && shared.every((t) => CATEGORY_HEAD_NOUNS.has(t))) {
+    return true;
+  }
+
+  return false;
+}
+
 /**
- * Scores similarity between a scanned bill line item name and a planned shopping item name.
+ * Scores similarity between two grocery item names.
+ * Guards against subtype collisions (e.g., Refined Oil vs Mustard Oil, Toor Dal vs Moong Dal).
  */
 export function scoreItemMatch(lineName: string, itemName: string): {
   score: number;
@@ -209,6 +418,11 @@ export function scoreItemMatch(lineName: string, itemName: string): {
   const sortedB = [...setB].sort().join(' ');
   if (sortedA === sortedB) return { score: 0.96, kind: 'alias' };
 
+  // Hard guard: never match or flag duplicates for distinct product subtypes
+  if (hasConflictingSubtype(setA, setB)) {
+    return { score: 0, kind: 'none' };
+  }
+
   let overlap = 0;
   for (const t of setB) {
     if (setA.has(t)) {
@@ -227,39 +441,59 @@ export function scoreItemMatch(lineName: string, itemName: string): {
   const f1 = (2 * recall * precision) / (recall + precision);
 
   // If the full planned name is present (e.g. bill "Tata Salt 1kg" vs plan "Salt"), high confidence
+  // UNLESS the extra words in the bill line specify a distinct subtype of a generic head noun
+  // (e.g., bill "Mustard Oil" vs plan "Oil" still matches if user wrote plain "Oil",
+  //  but "Mustard Oil" vs "Refined Oil" was already blocked above).
   if (recall >= 0.99) {
     return { score: Math.max(0.82, f1), kind: 'fuzzy' };
   }
-  // If bill line is contained inside planned name (e.g. bill "Rice" vs plan "Basmati Rice"), moderate
-  // Require strict overlap so "Rice" doesn't blindly hijack "Basmati Rice" over plain "Rice"
-  if (f1 >= 0.6) {
-    return { score: f1 * 0.92, kind: 'fuzzy' };
-  }
-  if (recall >= 0.5 && precision >= 0.5) {
-    return { score: Math.max(0.55, f1), kind: 'fuzzy' };
+  if (f1 >= 0.72) {
+    return { score: f1 * 0.95, kind: 'fuzzy' };
   }
   return { score: 0, kind: 'none' };
 }
 
 /**
  * Matches a single bill line to the best planned ShoppingItem.
- * Respects an explicit `matchedItemId` first; falls back to alias/fuzzy scoring.
+ * Respects an explicit `matchedItemId` first; falls back to subtype-safe alias/fuzzy scoring.
  */
 export function matchBillLineToItem(
   line: Pick<BillLineItem, 'name' | 'matchedItemId'>,
   shoppingItems: ShoppingItem[],
   preferredPendingIds?: Set<string>,
+  options?: { brandAwareMatching?: boolean },
 ): { item: ShoppingItem | null; confidence: 'explicit' | 'exact' | 'alias' | 'fuzzy' | 'none' } {
   if (line.matchedItemId) {
     const explicit = shoppingItems.find((si) => si.id === line.matchedItemId);
     if (explicit) return { item: explicit, confidence: 'explicit' };
   }
 
+  const brandAware = options?.brandAwareMatching !== false;
   let best: { item: ShoppingItem; score: number; kind: 'exact' | 'alias' | 'fuzzy' } | null = null;
   for (const si of shoppingItems) {
-    const res = scoreItemMatch(line.name, si.name);
-    if (res.kind === 'none' || res.score < 0.6) continue;
-    // Slightly prefer still-pending items when two items share identical score (e.g. two Rice entries)
+    let res = scoreItemMatch(line.name, si.name);
+
+    // Try combining item brand + name (e.g. brand "Colgate" + name "Toothpaste")
+    if (brandAware && si.brand && res.score < 0.9) {
+      const brandRes = scoreItemMatch(line.name, si.brand);
+      const combinedRes = scoreItemMatch(line.name, `${si.brand} ${si.name}`);
+      if (brandRes.score > res.score) res = brandRes;
+      if (combinedRes.score > res.score) res = combinedRes;
+    }
+
+    // Apply Indian household brand ↔ generic matching (e.g. "Colgate" ↔ "Toothpaste")
+    if (brandAware) {
+      const bg = getBrandCanonicalScore(line.name, si.name, si.brand);
+      if (bg) {
+        if (bg.kind === 'none') {
+          res = bg; // Conflicting brands (e.g., Colgate vs Pepsodent)
+        } else if (bg.score > res.score) {
+          res = bg;
+        }
+      }
+    }
+
+    if (res.kind === 'none' || res.score < 0.72) continue;
     const pendingBonus = preferredPendingIds?.has(si.id) ? 0.04 : 0;
     const totalScore = res.score + pendingBonus;
     if (!best || totalScore > best.score) {
@@ -269,6 +503,61 @@ export function matchBillLineToItem(
 
   if (!best) return { item: null, confidence: 'none' };
   return { item: best.item, confidence: best.kind };
+}
+
+/**
+ * Finds an existing trip item that genuinely matches a newly added item name
+ * (e.g., "Sugar" matches "Sugar", "Toor Dal" matches "Tur Dal",
+ *  but "Refined Oil" NEVER matches "Mustard Oil").
+ */
+export function findRepeatedTripItem(
+  candidateName: string,
+  tripItems: ShoppingItem[],
+): ShoppingItem | null {
+  const clean = candidateName.trim();
+  if (!clean) return null;
+  let best: { item: ShoppingItem; score: number } | null = null;
+  for (const item of tripItems) {
+    if (item.excludedFromEstimate) continue;
+    const res = scoreItemMatch(clean, item.name);
+    if (res.kind === 'none' || res.score < 0.85) continue;
+    if (!best || res.score > best.score) {
+      best = { item, score: res.score };
+    }
+  }
+  return best?.item || null;
+}
+
+/**
+ * Computes combined quantity in the preferred unit when units are compatible.
+ * Returns null when units cannot be combined (e.g. packet + kg).
+ */
+export function previewCombinedQuantity(
+  existingQty: number,
+  existingUnit: string,
+  addedQty: number,
+  addedUnit: string,
+): { quantity: number; unit: string } | null {
+  const uExisting = normalizeUnitName(existingUnit || 'piece');
+  const uAdded = normalizeUnitName(addedUnit || 'piece');
+  const converted = convertQuantityBetweenUnits(addedQty, uAdded, uExisting);
+  if (converted !== null) {
+    // Keep the larger base unit if converting g + kg -> kg or ml + litre -> litre
+    if (uExisting === 'g' && uAdded === 'kg') {
+      const existingInKg = convertQuantityBetweenUnits(existingQty, 'g', 'kg');
+      if (existingInKg !== null) {
+        return { quantity: Number((existingInKg + addedQty).toFixed(3)), unit: 'kg' };
+      }
+    }
+    if (uExisting === 'ml' && uAdded === 'litre') {
+      const existingInL = convertQuantityBetweenUnits(existingQty, 'ml', 'litre');
+      if (existingInL !== null) {
+        return { quantity: Number((existingInL + addedQty).toFixed(3)), unit: 'litre' };
+      }
+    }
+    return { quantity: Number((existingQty + converted).toFixed(3)), unit: uExisting };
+  }
+  return null;
 }
 
 const QTY_TOLERANCE = 0.01;

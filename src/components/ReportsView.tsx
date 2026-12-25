@@ -12,7 +12,7 @@ import {
   Cell,
   Legend,
 } from 'recharts';
-import { TrendingUp, Store, Share2, Download } from 'lucide-react';
+import { TrendingUp, Store, Share2 } from 'lucide-react';
 import type { ActualPurchase, Bill, PriceHistoryEntry, ShoppingSession, WhatsAppContact } from '../types';
 import { formatDateShort, formatINR } from '../lib/units';
 import { computePriceInsights } from '../lib/priceInsights';
@@ -187,18 +187,21 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             ))}
           </div>
 
-          <button
-            type="button"
-            onClick={async () => {
-              await loadMissingPurchases();
-              setShareOpen(true);
-            }}
-            className="min-h-[42px] px-3.5 rounded-xl bg-white dark:bg-[#151C25] hover:bg-[#F4F6F9] dark:hover:bg-[#1B2430] text-[#111827] dark:text-[#F3F6FA] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-sm transition-colors whitespace-nowrap"
-          >
-            <Share2 className="w-3.5 h-3.5 text-[#0A5C48] dark:text-[#5FD1B6] shrink-0" />
-            <span>Share &amp; Download</span>
-            <Download className="w-3.5 h-3.5 text-[#0A5C48] dark:text-[#5FD1B6] shrink-0" />
-          </button>
+          {filteredSessions.length > 0 && (
+            <button
+              type="button"
+              onClick={async () => {
+                await loadMissingPurchases();
+                setShareOpen(true);
+              }}
+              aria-label="Share or export spending report"
+              title="Share & export report"
+              className="min-h-[40px] min-w-[40px] px-2.5 sm:px-3.5 rounded-xl bg-white dark:bg-[#151C25] hover:bg-[#F4F6F9] dark:hover:bg-[#1B2430] border border-[#111827]/8 dark:border-white/10 text-[#111827] dark:text-[#F3F6FA] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-xs transition-colors whitespace-nowrap shrink-0"
+            >
+              <Share2 className="w-4 h-4 text-[#0A5C48] dark:text-[#5FD1B6] shrink-0" />
+              <span className="hidden sm:inline">Share</span>
+            </button>
+          )}
         </div>
       </div>
 

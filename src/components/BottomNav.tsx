@@ -1,5 +1,5 @@
 import React from 'react';
-import { Home, ShoppingBasket, History, BarChart3, User, Share2, Download } from 'lucide-react';
+import { Home, ShoppingBasket, History, BarChart3, User, ScanSearch } from 'lucide-react';
 import type { NavTab } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 import { BrandLogo, BrandWordmark } from './BrandLogo';
@@ -9,6 +9,7 @@ interface BottomNavProps {
   onChange: (tab: NavTab) => void;
   pendingCount: number;
   hasActiveTrip?: boolean;
+  onOpenProductLens?: () => void;
 }
 
 const NAV_ITEMS: Array<{
@@ -28,6 +29,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
   onChange,
   pendingCount,
   hasActiveTrip = false,
+  onOpenProductLens,
 }) => {
   return (
     <>
@@ -68,6 +70,17 @@ export const BottomNav: React.FC<BottomNavProps> = ({
 
           <div className="flex items-center gap-2.5 shrink-0">
             <PWAInstallButton variant="compact" />
+            {onOpenProductLens && (
+              <button
+                type="button"
+                onClick={onOpenProductLens}
+                title="Scan product with ShopMint Lens"
+                aria-label="Scan product with ShopMint Lens"
+                className="w-10 h-10 rounded-xl bg-sky-50 hover:bg-sky-100 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 border border-sky-200/80 dark:border-sky-400/30 text-sky-700 dark:text-sky-300 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+              >
+                <ScanSearch className="w-[18px] h-[18px]" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onChange('shopping')}

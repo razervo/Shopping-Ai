@@ -17,6 +17,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronDown,
+  ChevronUp,
   Layers,
 } from 'lucide-react';
 import {
@@ -45,6 +46,8 @@ import {
 } from '../lib/billMath';
 import { isBillExcluded, validateBillForSave } from '../lib/validation';
 import { buildBillCrossCheck, matchBillLineToItem } from '../lib/billCrossCheck';
+import { expandGroceryShorthand, expandGroceryShorthandWithMeta } from '../lib/groceryShorthand';
+import { ClearableNumberInput } from './ClearableNumberInput';
 import { StatusBadge } from './StatusBadge';
 
 export interface SaveBillPayload {
@@ -99,6 +102,7 @@ interface BillScannerModalProps {
   }) => Promise<{ fileId: string; webViewLink: string; folderId: string; deduplicated: boolean }>;
   onSaveBill: (payload: SaveBillPayload) => Promise<string>;
   onUpdateExistingBill?: (bill: Bill, patch: Partial<Bill>, applyMatches?: boolean) => Promise<void>;
+  autoCollapseBillBasics?: boolean;
 }
 
 interface QueuedReceipt {
@@ -143,6 +147,7 @@ export const BillScannerModal: React.FC<BillScannerModalProps> = ({
   onUploadToDrive,
   onSaveBill,
   onUpdateExistingBill,
+  autoCollapseBillBasics = true,
 }) => {
   const cameraRef = useRef<HTMLInputElement | null>(null);
   const uploadRef = useRef<HTMLInputElement | null>(null);
@@ -170,6 +175,9 @@ export const BillScannerModal: React.FC<BillScannerModalProps> = ({
   const [driveStatusNote, setDriveStatusNote] = useState<string | null>(null);
   const [showAuditHistory, setShowAuditHistory] = useState(false);
   const [showExtraDetails, setShowExtraDetails] = useState(false);
+  const [showBillBasics, setShowBillBasics] = useState(!autoCollapseBillBasics);
+  const [expandedLineHints, setExpandedLineHints] = useState<Record<number, string>>({});
+  const [expandedLineMore, setExpandedLineMore] = useState<Record<number, boolean>>({});
 
   const [shopName, setShopName] = useState('');
   const [receiptNumber, setReceiptNumber] = useState('');
@@ -216,6 +224,8 @@ export const BillScannerModal: React.FC<BillScannerModalProps> = ({
     setAuditHistory([]);
     setShowAuditHistory(false);
     setShowExtraDetails(false);
+    setExpandedLineHints({});
+    setExpandedLineMore({});
   };
 
   const resetAll = () => {
@@ -542,7 +552,10 @@ export const BillScannerModal: React.FC<BillScannerModalProps> = ({
     setError(null);
     try {
       const res = await scanBillWithAI(b64, mime);
-      setShopName(res.shopName || '');
+      const resolvedShopName = (res.shopName || '').trim() || shopName.trim();
+      const resolvedTotalAmount =
+        res.totalAmount && res.totalAmount > 0 ? res.totalAmount : totalAmount > 0 ? totalAmount : 0;
+      setShopName(resolvedShopName);
       setReceiptNumber(res.receiptNumber || '');
       setPurchaseDate(res.purchaseDate || todayISO());
       setSubtotal(res.subtotal || 0);
@@ -552,14 +565,22 @@ export const BillScannerModal: React.FC<BillScannerModalProps> = ({
       setOtherCharges(res.otherCharges || 0);
       setRoundOff(res.roundOff || 0);
       setAdjustments(res.adjustments || 0);
-      setTotalAmount(res.totalAmount || 0); // NEVER invent total if OCR returned 0
+      setTotalAmount(resolvedTotalAmount); // Keep user-entered total if OCR returned 0
       setWarnings(res.warnings || []);
 
       const pendingIds = new Set(shoppingItems.filter((si) => si.status === 'pending').map((si) => si.id));
-      const mappedItems: BillLineItem[] = (res.lineItems || []).map((li) => {
-        const hit = matchBillLineToItem(li, shoppingItems, pendingIds);
-        return { ...li, matchedItemId: hit.item?.id || '' };
+      const hints: Record<number, string> = {};
+      const mappedItems: BillLineItem[] = (res.lineItems || []).map((li, i) => {
+        const exp = expandGroceryShorthandWithMeta(li.name || '');
+        if (exp.wasExpanded) {
+          hints[i] = exp.original;
+        }
+        const normalizedLine = { ...li, name: exp.expanded || li.name };
+        const hit = matchBillLineToItem(normalizedLine, shoppingItems, pendingIds);
+        return { ...normalizedLine, matchedItemId: hit.item?.id || '' };
       });
+      setExpandedLineHints(hints);
+      setExpandedLineMore({});
       setLineItems(mappedItems);
 
       // Save immutable OCR snapshot for audit trail
@@ -725,7 +746,9 @@ export const BillScannerModal: React.FC<BillScannerModalProps> = ({
         ? 'needs_correction'
         : requestedStatus;
 
-    const cleanItems = lineItems.filter((li) => li.name.trim().length > 0);
+    const cleanItems = lineItems
+      .filter((li) => li.name.trim().length > 0)
+      .map((li) => ({ ...li, name: expandGroceryShorthand(li.name.trim()) }));
     const validation = validateBillForSave({
       shopName,
       purchaseDate,
@@ -992,6 +1015,65 @@ export const BillScannerModal: React.FC<BillScannerModalProps> = ({
                 className="hidden"
                 onChange={(e) => void handleFilesSelected(e.target.files)}
               />
+
+              {/* Collapsible Shop Name & Total Bill bar — compact by default, one tap to edit */}
+              <div className="rounded-2xl bg-white dark:bg-[#1E2A26] border border-sky-200/80 dark:border-sky-800/40 overflow-hidden shadow-xs">
+                <button
+                  type="button"
+                  onClick={() => setShowBillBasics((v) => !v)}
+                  aria-expanded={showBillBasics}
+                  className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-sky-50/50 dark:hover:bg-sky-950/20 transition-colors"
+                >
+                  <div className="min-w-0 flex items-center gap-2">
+                    <span className="text-xs font-extrabold text-[#1A2421] dark:text-[#F4F1EA] shrink-0">
+                      1. Bill basics
+                    </span>
+                    <span className="text-[11px] text-[#5C6B66] dark:text-[#A3B3AE] truncate">
+                      {shopName || totalAmount > 0
+                        ? `${shopName || 'Shop'}${totalAmount > 0 ? ` · ${formatINR(totalAmount)}` : ''}`
+                        : 'Auto-filled if printed on bill'}
+                    </span>
+                  </div>
+                  <span className="shrink-0 w-7 h-7 rounded-lg bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 flex items-center justify-center">
+                    {showBillBasics ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                  </span>
+                </button>
+                {showBillBasics && (
+                  <div className="px-4 pb-4 pt-1 border-t border-sky-100 dark:border-sky-900/30 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label
+                        htmlFor="add-bill-shop-name"
+                        className="block text-[11px] font-bold text-[#5C6B66] dark:text-[#A3B3AE] mb-1"
+                      >
+                        Shop name
+                      </label>
+                      <input
+                        id="add-bill-shop-name"
+                        type="text"
+                        value={shopName}
+                        onChange={(e) => setShopName(e.target.value)}
+                        placeholder="e.g. DMart / Gupta Kirana"
+                        className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-sm font-semibold border border-[#1A2421]/10 dark:border-white/15 focus:outline-none focus:ring-2 focus:ring-sky-500/40"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="add-bill-total"
+                        className="block text-[11px] font-bold text-[#5C6B66] dark:text-[#A3B3AE] mb-1"
+                      >
+                        Total bill (₹)
+                      </label>
+                      <ClearableNumberInput
+                        id="add-bill-total"
+                        value={totalAmount}
+                        onValueChange={setTotalAmount}
+                        placeholder="e.g. 845"
+                        className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-base font-extrabold tabular-nums border border-[#1A2421]/10 dark:border-white/15 focus:outline-none focus:ring-2 focus:ring-sky-500/40"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
 
               {previewUrl ? (
                 <div className="space-y-3">
@@ -1277,32 +1359,41 @@ export const BillScannerModal: React.FC<BillScannerModalProps> = ({
                 </div>
               )}
 
-              {/* Primary details: Shop name & Total paid first */}
-              <div className="space-y-3">
+              {/* Step 1 Card: Bill Details */}
+              <section className="rounded-2xl bg-white dark:bg-[#1E2A26] border border-[#1A2421]/10 dark:border-white/10 p-4 space-y-3">
+                <p className="text-xs font-extrabold text-[#0A5C48] dark:text-[#5FD1B6]">
+                  1. Bill details
+                </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-bold text-[#1A2421] dark:text-[#F4F1EA] mb-1">
+                    <label
+                      htmlFor="review-shop-name"
+                      className="block text-[11px] font-bold text-[#5C6B66] dark:text-[#A3B3AE] mb-1"
+                    >
                       Shop name <span className="text-[#D95D1A]">*</span>
                     </label>
                     <input
+                      id="review-shop-name"
                       type="text"
                       value={shopName}
                       onChange={(e) => setShopName(e.target.value)}
                       placeholder="e.g. DMart / Gupta Kirana"
-                      className="w-full min-h-[46px] px-3.5 rounded-xl bg-white dark:bg-[#1E2A26] text-sm font-medium border border-[#1A2421]/12 dark:border-white/15"
+                      className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-sm font-semibold border border-[#1A2421]/12 dark:border-white/15 focus:outline-none focus:ring-2 focus:ring-[#0A5C48]/40"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-[#1A2421] dark:text-[#F4F1EA] mb-1">
+                    <label
+                      htmlFor="review-total-paid"
+                      className="block text-[11px] font-bold text-[#5C6B66] dark:text-[#A3B3AE] mb-1"
+                    >
                       Total paid (₹) <span className="text-[#D95D1A]">*</span>
                     </label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="any"
+                    <ClearableNumberInput
+                      id="review-total-paid"
                       value={totalAmount}
-                      onChange={(e) => setTotalAmount(Number(e.target.value))}
-                      className={`w-full min-h-[46px] px-3.5 rounded-xl bg-white dark:bg-[#1E2A26] text-base font-extrabold tabular-nums border ${
+                      onValueChange={setTotalAmount}
+                      placeholder="0.00"
+                      className={`w-full min-h-[46px] px-3.5 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-base font-extrabold tabular-nums border focus:outline-none focus:ring-2 focus:ring-[#0A5C48]/40 ${
                         mathPassed
                           ? 'border-[#0A5C48]/50'
                           : isMinorDiff
@@ -1314,30 +1405,38 @@ export const BillScannerModal: React.FC<BillScannerModalProps> = ({
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-semibold text-[#5C6B66] dark:text-[#A3B3AE] mb-1">
+                    <label
+                      htmlFor="review-date"
+                      className="block text-[11px] font-bold text-[#5C6B66] dark:text-[#A3B3AE] mb-1"
+                    >
                       Date <span className="text-[#D95D1A]">*</span>
                     </label>
                     <input
+                      id="review-date"
                       type="date"
                       value={purchaseDate}
                       onChange={(e) => setPurchaseDate(e.target.value)}
-                      className="w-full min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#1E2A26] text-sm border border-[#1A2421]/12 dark:border-white/15"
+                      className="w-full min-h-[42px] px-3 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-sm border border-[#1A2421]/12 dark:border-white/15"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-[#5C6B66] dark:text-[#A3B3AE] mb-1">
+                    <label
+                      htmlFor="review-receipt-no"
+                      className="block text-[11px] font-bold text-[#5C6B66] dark:text-[#A3B3AE] mb-1"
+                    >
                       Receipt no. (optional)
                     </label>
                     <input
+                      id="review-receipt-no"
                       type="text"
                       value={receiptNumber}
                       onChange={(e) => setReceiptNumber(e.target.value)}
                       placeholder="Optional"
-                      className="w-full min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#1E2A26] text-sm border border-[#1A2421]/12 dark:border-white/15"
+                      className="w-full min-h-[42px] px-3 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-sm border border-[#1A2421]/12 dark:border-white/15"
                     />
                   </div>
                 </div>
-              </div>
+              </section>
 
               {/* Live cross-check summary banner (quantities + additional purchases) */}
               {lineItems.length > 0 && shoppingItems.length > 0 && (
@@ -1391,12 +1490,17 @@ export const BillScannerModal: React.FC<BillScannerModalProps> = ({
                 </div>
               )}
 
-              {/* Line items editor */}
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <h3 className="text-xs font-semibold text-[#5C6B66] dark:text-[#A3B3AE]">
-                    Line items ({lineItems.length}) · Sum {formatINR(math.lineTotalSum, true)}
-                  </h3>
+              {/* Step 2 Card: Clean Labeled Mobile Line Item Cards */}
+              <section className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-extrabold text-[#0A5C48] dark:text-[#5FD1B6]">
+                      2. Items on bill ({lineItems.length})
+                    </h3>
+                    <p className="text-[11px] text-[#5C6B66] dark:text-[#A3B3AE] tabular-nums">
+                      Sum: {formatINR(math.lineTotalSum, true)} · Shorthand like r.oil / m.oil auto-expands
+                    </p>
+                  </div>
                   <button
                     type="button"
                     onClick={() =>
@@ -1405,162 +1509,227 @@ export const BillScannerModal: React.FC<BillScannerModalProps> = ({
                         { name: '', quantity: 1, unit: 'piece', unitPrice: 0, itemDiscount: 0, totalPrice: 0, category: 'Grocery & Staples', matchedItemId: '' },
                       ])
                     }
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F5C4C] dark:text-[#5FD1B6] cursor-pointer min-h-[36px] px-2"
+                    className="inline-flex items-center gap-1 text-xs font-bold bg-[#0F5C4C]/10 text-[#0F5C4C] dark:bg-[#5FD1B6]/15 dark:text-[#5FD1B6] rounded-xl cursor-pointer min-h-[38px] px-3 shrink-0"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    Add line
+                    Add item
                   </button>
                 </div>
 
-                <div className="space-y-2.5">
+                <div className="space-y-3">
                   {lineItems.map((li, idx) => {
                     const lineHasError = math.issues.some(
                       (iss) => iss.lineIndex === idx && iss.severity === 'critical',
                     );
                     const ccRow = crossCheckPreview.rows.find((r) => r.lineIndex === idx);
+                    const isMoreOpen = Boolean(expandedLineMore[idx] || (li.itemDiscount || 0) > 0);
+                    const expandedFrom = expandedLineHints[idx];
                     return (
                       <div
                         key={idx}
-                        className={`rounded-2xl bg-white dark:bg-[#1E2A26] p-3 border space-y-2 ${
-                          lineHasError ? 'border-[#D95D1A]' : 'border-[#1A2421]/8 dark:border-white/10'
+                        className={`rounded-2xl bg-white dark:bg-[#1E2A26] p-3.5 border space-y-3 ${
+                          lineHasError ? 'border-[#D95D1A]' : 'border-[#1A2421]/10 dark:border-white/10'
                         }`}
                       >
-                        <div className="grid grid-cols-12 gap-2 items-center">
-                          <input
-                            type="text"
-                            value={li.name}
-                            onChange={(e) => updateLine(idx, { name: e.target.value })}
-                            placeholder="Item name"
-                            className="col-span-10 sm:col-span-4 min-h-[40px] px-2.5 rounded-lg bg-[#FAF6F0] dark:bg-[#151E1B] text-sm font-medium"
-                          />
+                        {/* Item Name Row */}
+                        <div className="flex items-start gap-2">
+                          <div className="flex-1 min-w-0">
+                            <label className="block text-[11px] font-bold text-[#5C6B66] dark:text-[#A3B3AE] mb-1">
+                              Item #{idx + 1} name
+                            </label>
+                            <input
+                              type="text"
+                              value={li.name}
+                              onChange={(e) => updateLine(idx, { name: e.target.value })}
+                              onBlur={(e) => {
+                                const exp = expandGroceryShorthandWithMeta(e.target.value);
+                                if (exp.wasExpanded) {
+                                  updateLine(idx, { name: exp.expanded });
+                                  setExpandedLineHints((prev) => ({ ...prev, [idx]: exp.original }));
+                                }
+                              }}
+                              placeholder="e.g. Refined Oil (or type r.oil)"
+                              className="w-full min-h-[42px] px-3 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-sm font-semibold border border-[#1A2421]/8 dark:border-white/10 focus:outline-none focus:ring-2 focus:ring-[#0A5C48]/35"
+                            />
+                            {expandedFrom && expandedFrom.toLowerCase() !== li.name.trim().toLowerCase() && (
+                              <p className="text-[11px] text-[#0A5C48] dark:text-[#5FD1B6] mt-1">
+                                Expanded from &ldquo;{expandedFrom}&rdquo;
+                              </p>
+                            )}
+                          </div>
                           <button
                             type="button"
-                            onClick={() => setLineItems((prev) => prev.filter((_, i) => i !== idx))}
-                            aria-label="Delete line"
-                            className="col-span-2 sm:col-span-1 sm:order-last min-h-[40px] flex items-center justify-center text-[#5C6B66] hover:text-[#D95D1A] cursor-pointer"
+                            onClick={() => {
+                              setLineItems((prev) => prev.filter((_, i) => i !== idx));
+                              setExpandedLineHints({});
+                              setExpandedLineMore({});
+                            }}
+                            aria-label="Delete item"
+                            className="mt-5 min-h-[42px] min-w-[40px] rounded-xl flex items-center justify-center text-[#5C6B66] hover:bg-[#D95D1A]/10 hover:text-[#D95D1A] cursor-pointer shrink-0"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
-                          <input
-                            type="number"
-                            min="0"
-                            step="any"
-                            value={li.quantity}
-                            onChange={(e) => updateLine(idx, { quantity: Number(e.target.value) })}
-                            placeholder="Qty"
-                            aria-label="Quantity"
-                            className="col-span-3 sm:col-span-2 min-h-[40px] px-2 rounded-lg bg-[#FAF6F0] dark:bg-[#151E1B] text-sm tabular-nums"
-                          />
-                          <input
-                            type="number"
-                            min="0"
-                            step="any"
-                            value={li.unitPrice}
-                            onChange={(e) => updateLine(idx, { unitPrice: Number(e.target.value) })}
-                            placeholder="₹ Rate"
-                            aria-label="Unit price"
-                            className="col-span-3 sm:col-span-2 min-h-[40px] px-2 rounded-lg bg-[#FAF6F0] dark:bg-[#151E1B] text-sm tabular-nums"
-                          />
-                          <input
-                            type="number"
-                            min="0"
-                            step="any"
-                            value={li.totalPrice}
-                            onChange={(e) =>
-                              setLineItems((prev) =>
-                                prev.map((row, i) =>
-                                  i === idx ? { ...row, totalPrice: Number(e.target.value) } : row,
-                                ),
-                              )
-                            }
-                            placeholder="₹ Total"
-                            aria-label="Row total"
-                            className={`col-span-6 sm:col-span-3 min-h-[40px] px-2.5 rounded-lg bg-[#FAF6F0] dark:bg-[#151E1B] text-sm font-bold tabular-nums ${
-                              lineHasError ? 'ring-1 ring-[#D95D1A]' : ''
-                            }`}
-                          />
                         </div>
 
-                        <div className="flex flex-wrap gap-2 items-center">
-                          <select
-                            value={li.unit}
-                            onChange={(e) => updateLine(idx, { unit: e.target.value })}
-                            className="min-h-[34px] px-2 rounded-lg bg-[#FAF6F0] dark:bg-[#151E1B] text-xs"
-                          >
-                            {STANDARD_UNITS.map((u) => (
-                              <option key={u} value={u}>
-                                {u}
-                              </option>
-                            ))}
-                          </select>
-                          <select
-                            value={li.category}
-                            onChange={(e) => updateLine(idx, { category: e.target.value })}
-                            className="min-h-[34px] px-2 rounded-lg bg-[#FAF6F0] dark:bg-[#151E1B] text-xs text-[#5C6B66]"
-                          >
-                            {GROCERY_CATEGORIES.map((c) => (
-                              <option key={c} value={c}>
-                                {c}
-                              </option>
-                            ))}
-                          </select>
-                          <label className="inline-flex items-center gap-1 text-[11px] text-[#5C6B66]">
-                            Item disc ₹
-                            <input
-                              type="number"
-                              min="0"
-                              step="any"
-                              value={li.itemDiscount || 0}
-                              onChange={(e) => updateLine(idx, { itemDiscount: Number(e.target.value) })}
-                              className="w-16 min-h-[32px] px-1.5 rounded-lg bg-[#FAF6F0] dark:bg-[#151E1B] text-xs tabular-nums"
+                        {/* Clearly Labeled Quantity / Unit / Rate / Row Total Grid */}
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                          <div>
+                            <label className="block text-[11px] font-bold text-[#5C6B66] dark:text-[#A3B3AE] mb-1">
+                              Qty
+                            </label>
+                            <ClearableNumberInput
+                              value={li.quantity}
+                              onValueChange={(next) => updateLine(idx, { quantity: next })}
+                              placeholder="1"
+                              aria-label="Quantity"
+                              className="w-full min-h-[42px] px-3 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-sm font-semibold tabular-nums border border-[#1A2421]/8 dark:border-white/10 focus:outline-none focus:ring-2 focus:ring-[#0A5C48]/35"
                             />
-                          </label>
-                          {shoppingItems.length > 0 && (
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-bold text-[#5C6B66] dark:text-[#A3B3AE] mb-1">
+                              Unit
+                            </label>
                             <select
-                              value={li.matchedItemId || ''}
-                              onChange={(e) => updateLine(idx, { matchedItemId: e.target.value })}
-                              className="min-h-[34px] px-2 rounded-lg bg-[#0F5C4C]/8 dark:bg-[#5FD1B6]/10 text-xs font-medium text-[#0F5C4C] dark:text-[#5FD1B6] max-w-[210px]"
+                              value={li.unit}
+                              onChange={(e) => updateLine(idx, { unit: e.target.value })}
+                              className="w-full min-h-[42px] px-2.5 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-sm border border-[#1A2421]/8 dark:border-white/10"
                             >
-                              <option value="">Match list item (optional)</option>
-                              {shoppingItems.map((si) => (
-                                <option key={si.id} value={si.id}>
-                                  {si.name} ({si.quantity} {si.unit})
+                              {STANDARD_UNITS.map((u) => (
+                                <option key={u} value={u}>
+                                  {u}
                                 </option>
                               ))}
                             </select>
-                          )}
-                        </div>
-                        {ccRow && shoppingItems.length > 0 && (li.name || '').trim() && (
-                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px]">
-                            <StatusBadge
-                              tone={
-                                ccRow.duplicateRisk
-                                  ? 'error'
-                                  : ccRow.category === 'exact_match'
-                                  ? 'completed'
-                                  : ccRow.category === 'qty_less'
-                                  ? 'in_progress'
-                                  : 'pending'
-                              }
-                              label={
-                                ccRow.duplicateRisk
-                                  ? 'Possible duplicate'
-                                  : ccRow.category === 'exact_match'
-                                  ? 'Exact qty match'
-                                  : ccRow.category === 'qty_less'
-                                  ? `Less (${ccRow.projectedTotalQty} vs ${ccRow.plannedQty} ${ccRow.plannedUnit})`
-                                  : ccRow.category === 'qty_more'
-                                  ? `Extra (${ccRow.projectedTotalQty} vs ${ccRow.plannedQty} ${ccRow.plannedUnit})`
-                                  : ccRow.category === 'unit_mismatch'
-                                  ? 'Unit mismatch'
-                                  : 'Additional purchase'
-                              }
-                              iconVariant={ccRow.category !== 'exact_match' && ccRow.category !== 'qty_less' ? 'alert' : 'default'}
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-bold text-[#5C6B66] dark:text-[#A3B3AE] mb-1">
+                              Rate (₹)
+                            </label>
+                            <ClearableNumberInput
+                              value={li.unitPrice}
+                              onValueChange={(next) => updateLine(idx, { unitPrice: next })}
+                              placeholder="0.00"
+                              aria-label="Unit price"
+                              className="w-full min-h-[42px] px-3 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-sm font-semibold tabular-nums border border-[#1A2421]/8 dark:border-white/10 focus:outline-none focus:ring-2 focus:ring-[#0A5C48]/35"
                             />
-                            {ccRow.matchedItem && ccRow.matchConfidence !== 'explicit' && !li.matchedItemId && (
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-bold text-[#5C6B66] dark:text-[#A3B3AE] mb-1">
+                              Row total (₹)
+                            </label>
+                            <ClearableNumberInput
+                              value={li.totalPrice}
+                              onValueChange={(next) =>
+                                setLineItems((prev) =>
+                                  prev.map((row, i) => (i === idx ? { ...row, totalPrice: next } : row)),
+                                )
+                              }
+                              placeholder="0.00"
+                              aria-label="Row total"
+                              className={`w-full min-h-[42px] px-3 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-sm font-extrabold tabular-nums border focus:outline-none focus:ring-2 focus:ring-[#0A5C48]/35 ${
+                                lineHasError
+                                  ? 'border-[#D95D1A] ring-1 ring-[#D95D1A]'
+                                  : 'border-[#0A5C48]/25 dark:border-[#5FD1B6]/25'
+                              }`}
+                            />
+                          </div>
+                        </div>
+
+                        {/* Match status & compact optional fields */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                            {ccRow && shoppingItems.length > 0 && (li.name || '').trim() && (
+                              <StatusBadge
+                                tone={
+                                  ccRow.duplicateRisk
+                                    ? 'error'
+                                    : ccRow.category === 'exact_match'
+                                    ? 'completed'
+                                    : ccRow.category === 'qty_less'
+                                    ? 'in_progress'
+                                    : 'pending'
+                                }
+                                label={
+                                  ccRow.duplicateRisk
+                                    ? 'Possible duplicate'
+                                    : ccRow.category === 'exact_match'
+                                    ? 'Matches list'
+                                    : ccRow.category === 'qty_less'
+                                    ? `Short (${ccRow.projectedTotalQty}/${ccRow.plannedQty} ${ccRow.plannedUnit})`
+                                    : ccRow.category === 'qty_more'
+                                    ? `More (${ccRow.projectedTotalQty}/${ccRow.plannedQty} ${ccRow.plannedUnit})`
+                                    : ccRow.category === 'unit_mismatch'
+                                    ? 'Different unit'
+                                    : 'Extra item'
+                                }
+                                iconVariant={ccRow.category !== 'exact_match' && ccRow.category !== 'qty_less' ? 'alert' : 'default'}
+                              />
+                            )}
+                            {ccRow?.matchedItem && ccRow.matchConfidence !== 'explicit' && !li.matchedItemId && (
                               <span className="text-[#5C6B66] dark:text-[#A3B3AE]">
-                                Likely: <strong>{ccRow.matchedItem.name}</strong>
+                                → <strong>{ccRow.matchedItem.name}</strong>
                               </span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedLineMore((prev) => ({ ...prev, [idx]: !prev[idx] }))
+                            }
+                            className="text-[11px] font-semibold text-[#5C6B66] dark:text-[#A3B3AE] hover:text-[#1A2421] dark:hover:text-white inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            {isMoreOpen ? 'Hide extras' : 'More (discount / link)'}
+                            <ChevronDown className={`w-3.5 h-3.5 transition-transform ${isMoreOpen ? 'rotate-180' : ''}`} />
+                          </button>
+                        </div>
+
+                        {isMoreOpen && (
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-[#1A2421]/8 dark:border-white/10">
+                            <div>
+                              <label className="block text-[11px] font-semibold text-[#5C6B66] mb-1">
+                                Item discount (₹)
+                              </label>
+                              <ClearableNumberInput
+                                value={li.itemDiscount || 0}
+                                onValueChange={(next) => updateLine(idx, { itemDiscount: next })}
+                                placeholder="0"
+                                className="w-full min-h-[38px] px-3 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-xs tabular-nums border border-[#1A2421]/8 dark:border-white/10"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-semibold text-[#5C6B66] mb-1">
+                                Category
+                              </label>
+                              <select
+                                value={li.category}
+                                onChange={(e) => updateLine(idx, { category: e.target.value })}
+                                className="w-full min-h-[38px] px-2.5 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-xs border border-[#1A2421]/8 dark:border-white/10"
+                              >
+                                {GROCERY_CATEGORIES.map((c) => (
+                                  <option key={c} value={c}>
+                                    {c}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            {shoppingItems.length > 0 && (
+                              <div>
+                                <label className="block text-[11px] font-semibold text-[#5C6B66] mb-1">
+                                  Link to trip item
+                                </label>
+                                <select
+                                  value={li.matchedItemId || ''}
+                                  onChange={(e) => updateLine(idx, { matchedItemId: e.target.value })}
+                                  className="w-full min-h-[38px] px-2.5 rounded-xl bg-[#0F5C4C]/8 dark:bg-[#5FD1B6]/10 text-xs font-medium text-[#0F5C4C] dark:text-[#5FD1B6] border border-[#0F5C4C]/20"
+                                >
+                                  <option value="">Auto match</option>
+                                  {shoppingItems.map((si) => (
+                                    <option key={si.id} value={si.id}>
+                                      {si.name} ({si.quantity} {si.unit})
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
                             )}
                           </div>
                         )}
@@ -1568,7 +1737,7 @@ export const BillScannerModal: React.FC<BillScannerModalProps> = ({
                     );
                   })}
                 </div>
-              </div>
+              </section>
 
               {/* Collapsible tax, discount & extra details (keeps simple bills clutter-free) */}
               <div className="rounded-2xl bg-white dark:bg-[#1E2A26] border border-[#1A2421]/8 dark:border-white/10 overflow-hidden">
@@ -1610,68 +1779,60 @@ export const BillScannerModal: React.FC<BillScannerModalProps> = ({
 
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                       <div>
-                        <label className="block text-[11px] text-[#5C6B66] mb-1">Subtotal on bill (₹)</label>
-                        <input
-                          type="number"
-                          min="0"
-                          step="any"
+                        <label className="block text-[11px] font-bold text-[#5C6B66] mb-1">Subtotal on bill (₹)</label>
+                        <ClearableNumberInput
                           value={subtotal}
-                          onChange={(e) => setSubtotal(Number(e.target.value))}
+                          onValueChange={setSubtotal}
+                          placeholder="0.00"
                           className="w-full min-h-[40px] px-3 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-sm tabular-nums border border-[#1A2421]/10 dark:border-white/10"
                         />
                       </div>
                       <div>
-                        <label className="block text-[11px] text-[#5C6B66] mb-1">
+                        <label className="block text-[11px] font-bold text-[#5C6B66] mb-1">
                           Tax / GST (₹){taxInclusive ? ' (incl.)' : ''}
                         </label>
-                        <input
-                          type="number"
-                          min="0"
-                          step="any"
+                        <ClearableNumberInput
                           value={tax}
-                          onChange={(e) => setTax(Number(e.target.value))}
+                          onValueChange={setTax}
+                          placeholder="0.00"
                           className="w-full min-h-[40px] px-3 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-sm tabular-nums border border-[#1A2421]/10 dark:border-white/10"
                         />
                       </div>
                       <div>
-                        <label className="block text-[11px] text-[#5C6B66] mb-1">Bill discount (₹)</label>
-                        <input
-                          type="number"
-                          min="0"
-                          step="any"
+                        <label className="block text-[11px] font-bold text-[#5C6B66] mb-1">Bill discount (₹)</label>
+                        <ClearableNumberInput
                           value={discount}
-                          onChange={(e) => setDiscount(Number(e.target.value))}
+                          onValueChange={setDiscount}
+                          placeholder="0.00"
                           className="w-full min-h-[40px] px-3 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-sm tabular-nums border border-[#1A2421]/10 dark:border-white/10"
                         />
                       </div>
                       <div>
-                        <label className="block text-[11px] text-[#5C6B66] mb-1">Carry bag / extra (₹)</label>
-                        <input
-                          type="number"
-                          min="0"
-                          step="any"
+                        <label className="block text-[11px] font-bold text-[#5C6B66] mb-1">Carry bag / extra (₹)</label>
+                        <ClearableNumberInput
                           value={otherCharges}
-                          onChange={(e) => setOtherCharges(Number(e.target.value))}
+                          onValueChange={setOtherCharges}
+                          placeholder="0.00"
                           className="w-full min-h-[40px] px-3 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-sm tabular-nums border border-[#1A2421]/10 dark:border-white/10"
                         />
                       </div>
                       <div>
-                        <label className="block text-[11px] text-[#5C6B66] mb-1">Refund / deposit (±₹)</label>
-                        <input
-                          type="number"
-                          step="any"
+                        <label className="block text-[11px] font-bold text-[#5C6B66] mb-1">Refund / deposit (±₹)</label>
+                        <ClearableNumberInput
                           value={adjustments}
-                          onChange={(e) => setAdjustments(Number(e.target.value))}
+                          onValueChange={setAdjustments}
+                          allowNegative
+                          placeholder="0.00"
                           className="w-full min-h-[40px] px-3 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-sm tabular-nums border border-[#1A2421]/10 dark:border-white/10"
                         />
                       </div>
                       <div>
-                        <label className="block text-[11px] text-[#5C6B66] mb-1">Round-off (±₹)</label>
-                        <input
-                          type="number"
-                          step="any"
+                        <label className="block text-[11px] font-bold text-[#5C6B66] mb-1">Round-off (±₹)</label>
+                        <ClearableNumberInput
                           value={roundOff}
-                          onChange={(e) => setRoundOff(Number(e.target.value))}
+                          onValueChange={setRoundOff}
+                          allowNegative
+                          placeholder="0.00"
                           className="w-full min-h-[40px] px-3 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-sm tabular-nums border border-[#1A2421]/10 dark:border-white/10"
                         />
                       </div>

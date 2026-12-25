@@ -17,10 +17,16 @@ export function downloadBlob(blob: Blob, filename: string): void {
   const a = document.createElement('a');
   a.href = url;
   a.download = filename;
+  a.rel = 'noopener';
   document.body.appendChild(a);
   a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  // Defer cleanup so Android Chrome, TWA, and Safari finish reading the blob before revocation.
+  window.setTimeout(() => {
+    if (a.parentNode) a.parentNode.removeChild(a);
+  }, 1_000);
+  window.setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 30_000);
 }
 
 export type ShareFileOutcome = 'shared' | 'downloaded' | 'cancelled';
@@ -377,9 +383,9 @@ export async function buildTripsXLSXFile(
     }
   }
 
-  // 4. Bills Sheet (if available)
+  // 4. Bills Sheet (only bills explicitly linked to the included sessions)
   const sessionIds = new Set(sessions.map((s) => s.id));
-  const relevantBills = bills.filter((b) => !b.sessionId || sessionIds.has(b.sessionId));
+  const relevantBills = bills.filter((b) => Boolean(b.sessionId) && sessionIds.has(b.sessionId));
   const billRows: Row[] = [
     [
       { value: 'Date', fontWeight: 'bold' },
@@ -465,6 +471,103 @@ export async function buildEstimateXLSXFile(
     sheet: 'Budget Estimate',
   });
   const blob = await (output as { toBlob: () => Promise<Blob> }).toBlob();
+
+  return new File([blob], filename, {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+}
+
+export async function buildBillsXLSXFile(
+  title: string,
+  bills: Bill[],
+  filename = 'shopmint-bills.xlsx',
+): Promise<File> {
+  const totalAmount = bills.reduce((acc, b) => acc + (b.totalAmount || 0), 0);
+  const totalTax = bills.reduce((acc, b) => acc + (b.tax || 0), 0);
+  const totalDiscount = bills.reduce((acc, b) => acc + (b.discount || 0), 0);
+  const verifiedCount = bills.filter((b) => b.status === 'verified').length;
+
+  const summaryRows: Row[] = [
+    [{ value: title, fontWeight: 'bold' }],
+    [{ value: `Generated on ${formatDateShort(new Date().toISOString())} · ShopMint` }],
+    [],
+    [
+      { value: 'Metric', fontWeight: 'bold' },
+      { value: 'Value', fontWeight: 'bold' },
+    ],
+    [{ value: 'Total Bills' }, { value: bills.length }],
+    [{ value: 'Verified Bills' }, { value: verifiedCount }],
+    [{ value: 'Total Tax / Fees' }, { value: Number(totalTax.toFixed(2)), format: '₹#,##0.00' }],
+    [{ value: 'Total Discounts' }, { value: Number(totalDiscount.toFixed(2)), format: '₹#,##0.00' }],
+    [{ value: 'Total Billed' }, { value: Number(totalAmount.toFixed(2)), format: '₹#,##0.00' }],
+  ];
+
+  const ledgerRows: Row[] = [
+    [
+      { value: 'Date', fontWeight: 'bold' },
+      { value: 'Store', fontWeight: 'bold' },
+      { value: 'Receipt #', fontWeight: 'bold' },
+      { value: 'Lines', fontWeight: 'bold' },
+      { value: 'Subtotal (INR)', fontWeight: 'bold' },
+      { value: 'Tax (INR)', fontWeight: 'bold' },
+      { value: 'Discount (INR)', fontWeight: 'bold' },
+      { value: 'Total Billed (INR)', fontWeight: 'bold' },
+      { value: 'Status', fontWeight: 'bold' },
+      { value: 'Discrepancy', fontWeight: 'bold' },
+    ],
+    ...bills.map((b): Row => [
+      { value: b.purchaseDate },
+      { value: b.shopName || 'Store Bill' },
+      { value: b.receiptNumber || '—' },
+      { value: b.lineItems.length },
+      { value: Number((b.subtotal || 0).toFixed(2)), format: '₹#,##0.00' },
+      { value: Number((b.tax || 0).toFixed(2)), format: '₹#,##0.00' },
+      { value: Number((b.discount || 0).toFixed(2)), format: '₹#,##0.00' },
+      { value: Number((b.totalAmount || 0).toFixed(2)), format: '₹#,##0.00' },
+      { value: b.status },
+      { value: b.discrepancyFlag ? 'Discrepancy flagged' : 'Verified' },
+    ]),
+  ];
+
+  const lineItemRows: Row[] = [
+    [
+      { value: 'Date', fontWeight: 'bold' },
+      { value: 'Store', fontWeight: 'bold' },
+      { value: 'Receipt #', fontWeight: 'bold' },
+      { value: 'Item', fontWeight: 'bold' },
+      { value: 'Category', fontWeight: 'bold' },
+      { value: 'Quantity', fontWeight: 'bold' },
+      { value: 'Unit', fontWeight: 'bold' },
+      { value: 'Unit Price (INR)', fontWeight: 'bold' },
+      { value: 'Total Price (INR)', fontWeight: 'bold' },
+    ],
+  ];
+  for (const b of bills) {
+    for (const li of b.lineItems || []) {
+      lineItemRows.push([
+        { value: b.purchaseDate },
+        { value: b.shopName || 'Store Bill' },
+        { value: b.receiptNumber || '—' },
+        { value: li.name },
+        { value: li.category || 'Grocery & Staples' },
+        { value: Number(li.quantity) || 1 },
+        { value: li.unit || 'piece' },
+        { value: Number((li.unitPrice || 0).toFixed(2)), format: '₹#,##0.00' },
+        { value: Number((li.totalPrice || 0).toFixed(2)), format: '₹#,##0.00' },
+      ]);
+    }
+  }
+
+  const sheets = [
+    { data: summaryRows, sheet: 'Summary' },
+    { data: ledgerRows, sheet: 'Bills Ledger' },
+  ];
+  if (lineItemRows.length > 1) {
+    sheets.push({ data: lineItemRows, sheet: 'Line Items' });
+  }
+
+  const output = (writeXlsxFile as unknown as (s: unknown) => { toBlob: () => Promise<Blob> })(sheets);
+  const blob = await output.toBlob();
 
   return new File([blob], filename, {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -578,9 +681,9 @@ export function buildTripsPDFFile(
     lastY = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY || lastY + 20;
   }
 
-  // Bills Ledger Table (if any)
+  // Bills Ledger Table (only bills explicitly linked to the included sessions)
   const sessionIds = new Set(sessions.map((s) => s.id));
-  const relevantBills = bills.filter((b) => !b.sessionId || sessionIds.has(b.sessionId));
+  const relevantBills = bills.filter((b) => Boolean(b.sessionId) && sessionIds.has(b.sessionId));
   if (relevantBills.length > 0) {
     if (lastY > 220) {
       doc.addPage();
@@ -849,6 +952,41 @@ export function buildEstimatePDFFile(
 // 2X RETINA CANVAS PNG CARD GENERATOR
 // ---------------------------------------------------------------------------
 
+function drawRoundRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  radii: number | number[],
+): void {
+  if (typeof ctx.roundRect === 'function') {
+    ctx.roundRect(x, y, w, h, radii);
+    return;
+  }
+  const r = Math.max(0, Math.min(Array.isArray(radii) ? radii[0] || 0 : radii, w / 2, h / 2));
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function clampCanvasText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+): string {
+  const clean = String(text || '').trim();
+  if (!clean || ctx.measureText(clean).width <= maxWidth) return clean;
+  let out = clean;
+  while (out.length > 1 && ctx.measureText(`${out}…`).width > maxWidth) {
+    out = out.slice(0, -1);
+  }
+  return `${out}…`;
+}
+
 export async function generateReceiptCardPNG(data: {
   title: string;
   subtitle: string;
@@ -861,11 +999,14 @@ export async function generateReceiptCardPNG(data: {
   filename?: string;
 }): Promise<File> {
   const width = 1080;
-  const cardItems = data.items.slice(0, 12);
+  const cardItems = data.items.slice(0, 14);
   const categories = (data.categoryBreakdown || []).slice(0, 4);
+  const hasKpis =
+    typeof data.actualTotal === 'number' || typeof data.estimatedTotal === 'number';
 
-  let height = 620 + cardItems.length * 48;
-  if (categories.length > 0) height += 160;
+  let height = 390 + Math.max(1, cardItems.length) * 50;
+  if (hasKpis) height += 130;
+  if (categories.length > 0) height += 44 + categories.length * 46;
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -873,145 +1014,213 @@ export async function generateReceiptCardPNG(data: {
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Could not initialize canvas context');
 
-  // Background
-  ctx.fillStyle = '#063B2F';
+  // Soft neutral canvas frame
+  ctx.fillStyle = '#EEF1F5';
   ctx.fillRect(0, 0, width, height);
 
-  // Card Body
+  // Clean White Receipt Sheet
   const margin = 48;
   const innerW = width - margin * 2;
   const innerH = height - margin * 2;
+  const padX = 52;
+  const contentW = innerW - padX * 2;
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(17, 24, 39, 0.08)';
+  ctx.shadowBlur = 32;
+  ctx.shadowOffsetY = 10;
   ctx.fillStyle = '#FFFFFF';
   ctx.beginPath();
-  ctx.roundRect(margin, margin, innerW, innerH, 36);
+  drawRoundRect(ctx, margin, margin, innerW, innerH, 28);
   ctx.fill();
+  ctx.restore();
 
-  // Top Deep Emerald Header inside card
+  ctx.strokeStyle = '#E2E8F0';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  drawRoundRect(ctx, margin, margin, innerW, innerH, 28);
+  ctx.stroke();
+
+  // Minimal Brand Header (no heavy dark block)
+  let cursorY = margin + 58;
   ctx.fillStyle = '#0A5C48';
-  ctx.beginPath();
-  ctx.roundRect(margin, margin, innerW, 140, [36, 36, 0, 0]);
-  ctx.fill();
+  ctx.font = 'bold 26px sans-serif';
+  ctx.fillText('✦ ShopMint', margin + padX, cursorY);
 
-  // ShopMint Emblem & Wordmark in header
-  ctx.fillStyle = '#F2A93B'; // Gold sparkle
-  ctx.font = 'bold 32px sans-serif';
-  ctx.fillText('✦ ShopMint', margin + 36, margin + 60);
-
-  ctx.fillStyle = '#FFFFFF';
-  ctx.font = 'bold 24px sans-serif';
-  ctx.fillText(data.title.slice(0, 40), margin + 36, margin + 104);
-
-  ctx.fillStyle = '#A7D7C9';
+  ctx.fillStyle = '#64748B';
   ctx.font = '18px sans-serif';
-  ctx.fillText(data.subtitle.slice(0, 50), margin + innerW - 320, margin + 60);
+  ctx.textAlign = 'right';
+  ctx.fillText(
+    clampCanvasText(ctx, data.subtitle, contentW - 220),
+    margin + innerW - padX,
+    cursorY,
+  );
+  ctx.textAlign = 'left';
 
-  // KPI Row
-  let cursorY = margin + 180;
-  if (typeof data.actualTotal === 'number' || typeof data.estimatedTotal === 'number') {
-    const kpiW = (innerW - 72 - 32) / 3;
-    const kpis = [
-      { label: 'ESTIMATED', value: formatINR(data.estimatedTotal || 0), color: '#5B6472' },
-      { label: 'ACTUAL SPENT', value: formatINR(data.actualTotal || 0), color: '#111827' },
-      {
-        label: (data.savings || 0) >= 0 ? 'NET SAVINGS' : 'OVERSPEND',
-        value: formatINR(Math.abs(data.savings || 0)),
-        color: (data.savings || 0) >= 0 ? '#0A5C48' : '#C24A0E',
-      },
-    ];
+  cursorY += 46;
+  ctx.fillStyle = '#0F172A';
+  ctx.font = 'bold 34px sans-serif';
+  ctx.fillText(clampCanvasText(ctx, data.title, contentW), margin + padX, cursorY);
 
+  cursorY += 26;
+  ctx.strokeStyle = '#E2E8F0';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(margin + padX, cursorY);
+  ctx.lineTo(margin + innerW - padX, cursorY);
+  ctx.stroke();
+
+  // 3-Column Summary Band
+  if (hasKpis) {
+    cursorY += 26;
+    const est = data.estimatedTotal;
+    const act = data.actualTotal;
+    const hasBoth = typeof est === 'number' && typeof act === 'number';
+    const hasOnlyEst = typeof est === 'number' && typeof act !== 'number';
+
+    const kpis = hasBoth
+      ? [
+          { label: 'ESTIMATED', value: formatINR(est), color: '#475569' },
+          { label: 'ACTUAL', value: formatINR(act), color: '#0F172A' },
+          {
+            label: (data.savings ?? est - act) >= 0 ? 'SAVED' : 'OVER',
+            value: formatINR(Math.abs(data.savings ?? est - act)),
+            color: (data.savings ?? est - act) >= 0 ? '#0A5C48' : '#C24A0E',
+          },
+        ]
+      : hasOnlyEst
+      ? [
+          { label: 'ESTIMATED', value: formatINR(est), color: '#0A5C48' },
+          { label: 'ITEMS', value: String(data.items.length), color: '#0F172A' },
+          { label: 'STATUS', value: 'Planned', color: '#475569' },
+        ]
+      : [
+          { label: 'TOTAL SPENT', value: formatINR(act || 0), color: '#0A5C48' },
+          { label: 'ENTRIES', value: String(data.items.length), color: '#0F172A' },
+          { label: 'STATUS', value: 'Recorded', color: '#475569' },
+        ];
+
+    const colW = contentW / 3;
     kpis.forEach((kpi, idx) => {
-      const kpiX = margin + 36 + idx * (kpiW + 16);
-      ctx.fillStyle = '#F4F6F9';
-      ctx.beginPath();
-      ctx.roundRect(kpiX, cursorY, kpiW, 90, 18);
-      ctx.fill();
-
-      ctx.fillStyle = '#5B6472';
-      ctx.font = 'bold 15px sans-serif';
-      ctx.fillText(kpi.label, kpiX + 20, cursorY + 34);
+      const colX = margin + padX + idx * colW;
+      if (idx > 0) {
+        ctx.strokeStyle = '#E2E8F0';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(colX, cursorY + 4);
+        ctx.lineTo(colX, cursorY + 72);
+        ctx.stroke();
+      }
+      const textX = idx === 0 ? colX : colX + 22;
+      ctx.fillStyle = '#64748B';
+      ctx.font = 'bold 14px sans-serif';
+      ctx.fillText(kpi.label, textX, cursorY + 24);
 
       ctx.fillStyle = kpi.color;
-      ctx.font = 'bold 26px monospace';
-      ctx.fillText(kpi.value, kpiX + 20, cursorY + 70);
+      ctx.font = 'bold 28px monospace';
+      ctx.fillText(clampCanvasText(ctx, kpi.value, colW - 32), textX, cursorY + 62);
     });
 
-    cursorY += 120;
+    cursorY += 96;
+  } else {
+    cursorY += 20;
   }
 
-  // Category Spend Bars (if any)
+  // Dashed Receipt Perforation Line
+  ctx.save();
+  ctx.strokeStyle = '#CBD5E1';
+  ctx.lineWidth = 2;
+  ctx.setLineDash([9, 7]);
+  ctx.beginPath();
+  ctx.moveTo(margin + padX, cursorY);
+  ctx.lineTo(margin + innerW - padX, cursorY);
+  ctx.stroke();
+  ctx.restore();
+  cursorY += 34;
+
+  // Optional Top Spending Categories
   if (categories.length > 0) {
-    ctx.fillStyle = '#111827';
-    ctx.font = 'bold 20px sans-serif';
-    ctx.fillText('Top Spending Categories', margin + 36, cursorY + 10);
-    cursorY += 34;
+    ctx.fillStyle = '#64748B';
+    ctx.font = 'bold 14px sans-serif';
+    ctx.fillText('TOP CATEGORIES', margin + padX, cursorY);
+    cursorY += 26;
 
     const maxCat = Math.max(...categories.map((c) => c.total), 1);
     categories.forEach((cat) => {
-      ctx.fillStyle = '#5B6472';
-      ctx.font = '16px sans-serif';
-      ctx.fillText(cat.name, margin + 36, cursorY + 16);
+      ctx.fillStyle = '#334155';
+      ctx.font = '18px sans-serif';
+      ctx.fillText(clampCanvasText(ctx, cat.name, contentW - 180), margin + padX, cursorY + 14);
 
-      ctx.fillStyle = '#111827';
-      ctx.font = 'bold 16px monospace';
+      ctx.fillStyle = '#0F172A';
+      ctx.font = 'bold 18px monospace';
       const valStr = formatINR(cat.total);
-      ctx.fillText(valStr, margin + innerW - 36 - ctx.measureText(valStr).width, cursorY + 16);
+      ctx.textAlign = 'right';
+      ctx.fillText(valStr, margin + innerW - padX, cursorY + 14);
+      ctx.textAlign = 'left';
 
-      // Bar
       const barY = cursorY + 24;
-      const barW = innerW - 72;
-      ctx.fillStyle = '#E7ECF2';
+      ctx.fillStyle = '#F1F5F9';
       ctx.beginPath();
-      ctx.roundRect(margin + 36, barY, barW, 8, 4);
+      drawRoundRect(ctx, margin + padX, barY, contentW, 6, 3);
       ctx.fill();
 
-      const fillW = Math.max(12, (cat.total / maxCat) * barW);
-      ctx.fillStyle = '#119675';
+      const fillW = Math.max(10, (cat.total / maxCat) * contentW);
+      ctx.fillStyle = '#0A5C48';
       ctx.beginPath();
-      ctx.roundRect(margin + 36, barY, fillW, 8, 4);
+      drawRoundRect(ctx, margin + padX, barY, fillW, 6, 3);
       ctx.fill();
 
       cursorY += 46;
     });
-
-    cursorY += 20;
+    cursorY += 10;
   }
 
-  // Itemized Lines
-  if (cardItems.length > 0) {
-    ctx.fillStyle = '#111827';
-    ctx.font = 'bold 20px sans-serif';
-    ctx.fillText('Purchased Items', margin + 36, cursorY + 10);
-    cursorY += 32;
+  // Itemized Receipt Lines
+  ctx.fillStyle = '#64748B';
+  ctx.font = 'bold 14px sans-serif';
+  ctx.fillText('ITEMIZED BREAKDOWN', margin + padX, cursorY);
+  ctx.textAlign = 'right';
+  ctx.fillText('AMOUNT', margin + innerW - padX, cursorY);
+  ctx.textAlign = 'left';
+  cursorY += 26;
 
-    ctx.strokeStyle = '#E7ECF2';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(margin + 36, cursorY);
-    ctx.lineTo(margin + innerW - 36, cursorY);
-    ctx.stroke();
-    cursorY += 16;
+  cardItems.forEach((it, idx) => {
+    if (idx > 0) {
+      ctx.strokeStyle = '#F1F5F9';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(margin + padX, cursorY - 10);
+      ctx.lineTo(margin + innerW - padX, cursorY - 10);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#0F172A';
+    ctx.font = '20px sans-serif';
+    const label = `${it.name} (${it.quantity} ${it.unit})`;
+    ctx.fillText(clampCanvasText(ctx, label, contentW - 190), margin + padX, cursorY + 18);
 
-    cardItems.forEach((it) => {
-      ctx.fillStyle = '#111827';
-      ctx.font = '18px sans-serif';
-      const label = `• ${it.name} (${it.quantity} ${it.unit})`;
-      ctx.fillText(label.slice(0, 36), margin + 36, cursorY + 20);
+    if (typeof it.price === 'number' && it.price > 0) {
+      ctx.fillStyle = '#0F172A';
+      ctx.font = 'bold 20px monospace';
+      ctx.textAlign = 'right';
+      ctx.fillText(formatINR(it.price), margin + innerW - padX, cursorY + 18);
+      ctx.textAlign = 'left';
+    }
+    cursorY += 48;
+  });
 
-      if (typeof it.price === 'number' && it.price > 0) {
-        ctx.fillStyle = '#0A5C48';
-        ctx.font = 'bold 18px monospace';
-        const pStr = formatINR(it.price);
-        ctx.fillText(pStr, margin + innerW - 36 - ctx.measureText(pStr).width, cursorY + 20);
-      }
-      cursorY += 42;
-    });
-  }
+  // Quiet Receipt Footer
+  const footerLineY = margin + innerH - 72;
+  ctx.strokeStyle = '#E2E8F0';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(margin + padX, footerLineY);
+  ctx.lineTo(margin + innerW - padX, footerLineY);
+  ctx.stroke();
 
-  // Footer Tagline
-  ctx.fillStyle = '#5B6472';
+  ctx.fillStyle = '#64748B';
   ctx.font = '16px sans-serif';
-  const tag = data.tagline || 'ShopMint · Smart Household Grocery Ledger';
-  ctx.fillText(tag, margin + 36, margin + innerH - 30);
+  const tag = data.tagline || 'ShopMint · Smart Grocery Ledger';
+  ctx.fillText(tag, margin + padX, margin + innerH - 36);
 
   return new Promise((resolve, reject) => {
     canvas.toBlob((blob) => {
@@ -1033,7 +1242,7 @@ export async function generateChecklistCardPNG(data: {
 }): Promise<File> {
   const width = 1080;
   const listItems = data.items.slice(0, 16);
-  const height = 480 + listItems.length * 52;
+  const height = 430 + Math.max(1, listItems.length) * 52;
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -1041,67 +1250,146 @@ export async function generateChecklistCardPNG(data: {
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Could not initialize canvas context');
 
-  // Outer Background
-  ctx.fillStyle = '#063B2F';
+  // Soft neutral canvas frame
+  ctx.fillStyle = '#EEF1F5';
   ctx.fillRect(0, 0, width, height);
 
-  // Card Body
+  // Clean White Receipt Sheet
   const margin = 48;
   const innerW = width - margin * 2;
   const innerH = height - margin * 2;
+  const padX = 52;
+  const contentW = innerW - padX * 2;
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(17, 24, 39, 0.08)';
+  ctx.shadowBlur = 32;
+  ctx.shadowOffsetY = 10;
   ctx.fillStyle = '#FFFFFF';
   ctx.beginPath();
-  ctx.roundRect(margin, margin, innerW, innerH, 36);
+  drawRoundRect(ctx, margin, margin, innerW, innerH, 28);
   ctx.fill();
+  ctx.restore();
 
-  // Header Banner
+  ctx.strokeStyle = '#E2E8F0';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  drawRoundRect(ctx, margin, margin, innerW, innerH, 28);
+  ctx.stroke();
+
+  // Minimal Brand Header
+  let cursorY = margin + 58;
   ctx.fillStyle = '#0A5C48';
-  ctx.beginPath();
-  ctx.roundRect(margin, margin, innerW, 140, [36, 36, 0, 0]);
-  ctx.fill();
+  ctx.font = 'bold 26px sans-serif';
+  ctx.fillText('✦ ShopMint', margin + padX, cursorY);
 
-  ctx.fillStyle = '#F2A93B';
-  ctx.font = 'bold 30px sans-serif';
-  ctx.fillText('✦ ShopMint Grocery Checklist', margin + 36, margin + 60);
-
-  ctx.fillStyle = '#FFFFFF';
-  ctx.font = 'bold 24px sans-serif';
-  ctx.fillText(data.title.slice(0, 42), margin + 36, margin + 104);
-
-  ctx.fillStyle = '#A7D7C9';
+  ctx.fillStyle = '#64748B';
   ctx.font = '18px sans-serif';
-  ctx.fillText(data.subtitle.slice(0, 40), margin + innerW - 320, margin + 60);
+  ctx.textAlign = 'right';
+  ctx.fillText(
+    clampCanvasText(ctx, data.subtitle, contentW - 220),
+    margin + innerW - padX,
+    cursorY,
+  );
+  ctx.textAlign = 'left';
 
-  // List Rows with Checkboxes
-  let cursorY = margin + 180;
+  cursorY += 46;
+  ctx.fillStyle = '#0F172A';
+  ctx.font = 'bold 34px sans-serif';
+  ctx.fillText(clampCanvasText(ctx, data.title, contentW), margin + padX, cursorY);
+
+  cursorY += 26;
+  ctx.strokeStyle = '#E2E8F0';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(margin + padX, cursorY);
+  ctx.lineTo(margin + innerW - padX, cursorY);
+  ctx.stroke();
+
+  // Summary Band
+  cursorY += 26;
+  const estTotal = listItems.reduce((s, i) => s + (i.price || 0), 0);
+  const sectionCount = new Set(listItems.map((i) => i.section || 'General')).size;
+  const kpis = [
+    { label: 'ITEMS', value: String(data.items.length), color: '#0F172A' },
+    { label: 'SECTIONS', value: String(sectionCount), color: '#475569' },
+    { label: 'ESTIMATED', value: estTotal > 0 ? formatINR(estTotal) : '—', color: '#0A5C48' },
+  ];
+  const colW = contentW / 3;
+  kpis.forEach((kpi, idx) => {
+    const colX = margin + padX + idx * colW;
+    if (idx > 0) {
+      ctx.strokeStyle = '#E2E8F0';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(colX, cursorY + 4);
+      ctx.lineTo(colX, cursorY + 72);
+      ctx.stroke();
+    }
+    const textX = idx === 0 ? colX : colX + 22;
+    ctx.fillStyle = '#64748B';
+    ctx.font = 'bold 14px sans-serif';
+    ctx.fillText(kpi.label, textX, cursorY + 24);
+    ctx.fillStyle = kpi.color;
+    ctx.font = 'bold 28px monospace';
+    ctx.fillText(clampCanvasText(ctx, kpi.value, colW - 32), textX, cursorY + 62);
+  });
+  cursorY += 96;
+
+  // Dashed Perforation Line
+  ctx.save();
+  ctx.strokeStyle = '#CBD5E1';
+  ctx.lineWidth = 2;
+  ctx.setLineDash([9, 7]);
+  ctx.beginPath();
+  ctx.moveTo(margin + padX, cursorY);
+  ctx.lineTo(margin + innerW - padX, cursorY);
+  ctx.stroke();
+  ctx.restore();
+  cursorY += 34;
+
+  // Checklist Rows
   listItems.forEach((it) => {
-    // Checkbox box
-    ctx.strokeStyle = '#0A5C48';
-    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = '#94A3B8';
+    ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.roundRect(margin + 36, cursorY, 26, 26, 6);
+    drawRoundRect(ctx, margin + padX, cursorY, 24, 24, 6);
     ctx.stroke();
 
-    // Item text
-    ctx.fillStyle = '#111827';
+    ctx.fillStyle = '#0F172A';
     ctx.font = '20px sans-serif';
-    const text = `${it.name} (${it.quantity} ${it.unit})${it.section ? ` · ${it.section}` : ''}`;
-    ctx.fillText(text.slice(0, 44), margin + 76, cursorY + 21);
+    const text = `${it.name} (${it.quantity} ${it.unit})`;
+    ctx.fillText(clampCanvasText(ctx, text, contentW - 230), margin + padX + 40, cursorY + 19);
 
     if (it.price && it.price > 0) {
-      ctx.fillStyle = '#5B6472';
-      ctx.font = '18px monospace';
-      const pStr = formatINR(it.price);
-      ctx.fillText(pStr, margin + innerW - 36 - ctx.measureText(pStr).width, cursorY + 21);
+      ctx.fillStyle = '#475569';
+      ctx.font = 'bold 18px monospace';
+      ctx.textAlign = 'right';
+      ctx.fillText(formatINR(it.price), margin + innerW - padX, cursorY + 19);
+      ctx.textAlign = 'left';
+    } else if (it.section) {
+      ctx.fillStyle = '#64748B';
+      ctx.font = '15px sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillText(clampCanvasText(ctx, it.section, 140), margin + innerW - padX, cursorY + 18);
+      ctx.textAlign = 'left';
     }
 
     cursorY += 50;
   });
 
-  // Footer
-  ctx.fillStyle = '#5B6472';
+  // Quiet Receipt Footer
+  const footerLineY = margin + innerH - 72;
+  ctx.strokeStyle = '#E2E8F0';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(margin + padX, footerLineY);
+  ctx.lineTo(margin + innerW - padX, footerLineY);
+  ctx.stroke();
+
+  ctx.fillStyle = '#64748B';
   ctx.font = '16px sans-serif';
-  ctx.fillText('Shop fast, shop smart · ShopMint', margin + 36, margin + innerH - 30);
+  ctx.fillText('Shop fast, shop smart · ShopMint', margin + padX, margin + innerH - 36);
 
   return new Promise((resolve, reject) => {
     canvas.toBlob((blob) => {

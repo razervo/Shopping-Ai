@@ -17,6 +17,10 @@ import {
   Pencil,
   RotateCcw,
   Share2,
+  History as HistoryIcon,
+  TrendingUp as TrendIcon,
+  Check,
+  X,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -48,7 +52,9 @@ import { ItemComparisonPanel } from './ItemComparisonPanel';
 import { ShareListSheet } from './ShareListSheet';
 import { StatusBadge } from './StatusBadge';
 import { getBillStatusTone } from '../lib/statusTheme';
+import { useBackButtonLayer } from '../lib/navigation';
 import type { DeletedTripSnapshot } from '../lib/db';
+import { getDaysRemainingInTrash, type TrashedTripSnapshot } from '../lib/tripTrash';
 
 interface HistoryViewProps {
   completedSessions: ShoppingSession[];
@@ -81,8 +87,10 @@ interface HistoryViewProps {
   ) => Promise<void>;
   onDeleteBill?: (bill: Bill) => Promise<void>;
   onRequestDeleteTrip?: (trip: ShoppingSession) => void;
-  recentlyDeletedTrips?: DeletedTripSnapshot[];
-  onRestoreTrip?: (snapshot: DeletedTripSnapshot) => Promise<void>;
+  recentlyDeletedTrips?: Array<DeletedTripSnapshot | TrashedTripSnapshot>;
+  onRestoreTrip?: (snapshot: DeletedTripSnapshot | TrashedTripSnapshot) => Promise<void>;
+  onPermanentDeleteTrip?: (sessionId: string) => Promise<void>;
+  onEmptyTrash?: () => Promise<void>;
   onReuseTrip?: (trip: ShoppingSession) => Promise<void>;
   onOpenScanner: () => void;
   onLogExport: (kind: 'export_csv' | 'export_pdf', summary: string) => Promise<void>;
@@ -96,7 +104,7 @@ interface HistoryViewProps {
   onNotify?: (msg: string) => void;
 }
 
-export type HistoryTab = 'trips' | 'prices' | 'bills';
+export type HistoryTab = 'trips' | 'prices' | 'bills' | 'trash';
 
 export const HistoryView: React.FC<HistoryViewProps> = ({
   completedSessions,
@@ -114,6 +122,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   onRequestDeleteTrip,
   recentlyDeletedTrips = [],
   onRestoreTrip,
+  onPermanentDeleteTrip,
+  onEmptyTrash,
   onReuseTrip,
   onOpenScanner,
   onLogExport,
@@ -127,6 +137,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   onNotify,
 }) => {
   const [tab, setTab] = useState<HistoryTab>('trips');
+  const [confirmPermanentDeleteId, setConfirmPermanentDeleteId] = useState<string | null>(null);
+  const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
   const [search, setSearch] = useState('');
   const [shopFilter, setShopFilter] = useState('all');
   const [dateFrom, setDateFrom] = useState('');
@@ -176,6 +188,21 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   useEffect(() => {
     onSelectedSessionChange?.(selectedSession);
   }, [selectedSession, onSelectedSessionChange]);
+
+  useBackButtonLayer(
+    Boolean(selectedSession),
+    () => {
+      setSelectedSession(null);
+      onClearSelectedSession?.();
+    },
+    'history-trip-detail',
+  );
+
+  useBackButtonLayer(
+    Boolean(receiptPreview),
+    () => setReceiptPreview(null),
+    'receipt-preview',
+  );
 
   useEffect(() => {
     if (!selectedSession) return;
@@ -381,11 +408,12 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                   }
                   setShareOpen(true);
                 }}
-                className="min-h-[42px] px-4 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                aria-label="Share or download trip"
+                title="Share & download trip"
+                className="min-h-[40px] min-w-[40px] px-2.5 sm:px-3.5 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0"
               >
-                <Share2 className="w-3.5 h-3.5 shrink-0" />
-                <span>Share &amp; Download</span>
-                <Download className="w-3.5 h-3.5 shrink-0" />
+                <Share2 className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">Share</span>
               </button>
               {onReuseTrip && (
                 <button
@@ -524,52 +552,59 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     <div className="space-y-5 pb-20 lg:pb-6">
       {/* Sub-navigation */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="bg-white dark:bg-[#151C25] p-1 rounded-2xl shadow-sm inline-grid grid-cols-3 gap-1 w-full sm:w-auto">
+        <div className="bg-white dark:bg-[#151C25] p-1 rounded-2xl shadow-sm inline-grid grid-cols-4 gap-1 w-full sm:w-auto">
           {[
-            { id: 'trips' as const, label: `Trips (${completedSessions.length})` },
-            { id: 'prices' as const, label: `Price History` },
-            { id: 'bills' as const, label: `Bills (${bills.length})` },
+            { id: 'trips' as const, label: `Trips (${completedSessions.length})`, shortLabel: 'Trips', activeCls: 'bg-indigo-600 text-white shadow-xs', Icon: HistoryIcon },
+            { id: 'prices' as const, label: 'Prices', shortLabel: 'Prices', activeCls: 'bg-sky-600 text-white shadow-xs', Icon: TrendIcon },
+            { id: 'bills' as const, label: `Bills (${bills.length})`, shortLabel: 'Bills', activeCls: 'bg-emerald-600 text-white shadow-xs', Icon: ReceiptText },
+            { id: 'trash' as const, label: `Trash${recentlyDeletedTrips.length > 0 ? ` (${recentlyDeletedTrips.length})` : ''}`, shortLabel: 'Trash', activeCls: 'bg-rose-600 text-white shadow-xs', Icon: Trash2 },
           ].map((t) => (
             <button
               key={t.id}
               type="button"
               onClick={() => setTab(t.id)}
-              className={`min-h-[40px] px-4 rounded-xl text-xs font-semibold whitespace-nowrap cursor-pointer ${
+              className={`min-h-[40px] px-2.5 sm:px-3.5 rounded-xl text-xs font-bold whitespace-nowrap cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors ${
                 tab === t.id
-                  ? 'bg-[#0A5C48] text-white'
-                  : 'text-[#5B6472] dark:text-[#9CA7B5]'
+                  ? t.activeCls
+                  : 'text-[#5B6472] dark:text-[#9CA7B5] hover:bg-[#F4F6F9] dark:hover:bg-white/5'
               }`}
             >
-              {t.label}
+              <t.Icon className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">{t.label}</span>
+              <span className="sm:hidden">{t.id === 'trash' && recentlyDeletedTrips.length > 0 ? `${t.shortLabel} (${recentlyDeletedTrips.length})` : t.shortLabel}</span>
             </button>
           ))}
         </div>
 
-        {tab === 'trips' && !selectedSession && (
+        {tab === 'trips' && !selectedSession && completedSessions.length > 0 && (
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
               onClick={() => setTripsShareOpen(true)}
-              className="min-h-[42px] px-3.5 rounded-xl bg-white dark:bg-[#151C25] hover:bg-[#F4F6F9] dark:hover:bg-[#1B2430] text-[#111827] dark:text-[#F3F6FA] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-sm transition-colors whitespace-nowrap"
+              aria-label="Share or export trips report"
+              title="Share & export trips report"
+              className="min-h-[40px] min-w-[40px] px-2.5 sm:px-3.5 rounded-xl bg-white dark:bg-[#151C25] hover:bg-[#F4F6F9] dark:hover:bg-[#1B2430] border border-[#111827]/8 dark:border-white/10 text-[#111827] dark:text-[#F3F6FA] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-xs transition-colors whitespace-nowrap shrink-0"
             >
-              <Share2 className="w-3.5 h-3.5 text-[#0A5C48] dark:text-[#5FD1B6] shrink-0" />
-              <span>Share &amp; Download</span>
-              <Download className="w-3.5 h-3.5 text-[#0A5C48] dark:text-[#5FD1B6] shrink-0" />
+              <Share2 className="w-4 h-4 text-[#0A5C48] dark:text-[#5FD1B6] shrink-0" />
+              <span className="hidden sm:inline">Share</span>
             </button>
           </div>
         )}
 
         {tab === 'bills' && (
           <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => setBillsShareOpen(true)}
-              className="min-h-[42px] px-3.5 rounded-xl bg-white dark:bg-[#151C25] hover:bg-[#F4F6F9] dark:hover:bg-[#1B2430] text-[#111827] dark:text-[#F3F6FA] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-sm transition-colors whitespace-nowrap"
-            >
-              <Share2 className="w-3.5 h-3.5 text-[#0A5C48] dark:text-[#5FD1B6] shrink-0" />
-              <span>Share &amp; Download</span>
-              <Download className="w-3.5 h-3.5 text-[#0A5C48] dark:text-[#5FD1B6] shrink-0" />
-            </button>
+            {bills.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setBillsShareOpen(true)}
+                aria-label="Share or export bills report"
+                title="Share & export bills report"
+                className="min-h-[40px] min-w-[40px] px-2.5 sm:px-3.5 rounded-xl bg-white dark:bg-[#151C25] hover:bg-[#F4F6F9] dark:hover:bg-[#1B2430] border border-[#111827]/8 dark:border-white/10 text-[#111827] dark:text-[#F3F6FA] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-xs transition-colors whitespace-nowrap shrink-0"
+              >
+                <Share2 className="w-4 h-4 text-[#0A5C48] dark:text-[#5FD1B6] shrink-0" />
+                <span className="hidden sm:inline">Share</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onOpenScanner}
@@ -624,37 +659,162 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         )}
       </div>
 
+      {/* Trash Bin (30-day persistent recovery, stays in place on restore) */}
+      {tab === 'trash' && (
+        <div className="space-y-4">
+          <div className="rounded-3xl bg-white dark:bg-[#151C25] border border-rose-200/70 dark:border-rose-900/40 p-5 shadow-sm space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-extrabold text-[#111827] dark:text-[#F3F6FA] flex items-center gap-2">
+                  <Trash2 className="w-4.5 h-4.5 text-rose-600 dark:text-rose-400" />
+                  Trash Bin
+                </h2>
+                <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] mt-0.5">
+                  Deleted trips stay recoverable for 30 days. Restoring keeps you right on this page.
+                </p>
+              </div>
+              {recentlyDeletedTrips.length > 0 && onEmptyTrash && (
+                confirmEmptyTrash ? (
+                  <div className="inline-flex items-center gap-1.5">
+                    <span className="text-[11px] font-bold text-rose-700 dark:text-rose-300">Empty all?</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmEmptyTrash(false);
+                        void onEmptyTrash();
+                      }}
+                      className="min-h-[34px] px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      Yes
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmEmptyTrash(false)}
+                      className="min-h-[34px] px-2.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-xs font-bold cursor-pointer inline-flex items-center gap-1"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmEmptyTrash(true)}
+                    className="min-h-[36px] px-3.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/50 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Empty Trash
+                  </button>
+                )
+              )}
+            </div>
+
+            {recentlyDeletedTrips.length === 0 ? (
+              <div className="rounded-2xl bg-[#F4F6F9] dark:bg-[#0D1218] p-8 text-center">
+                <Trash2 className="w-7 h-7 text-[#9CA7B5] mx-auto mb-2" />
+                <p className="text-sm font-bold text-[#111827] dark:text-[#F3F6FA]">Trash is empty</p>
+                <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] mt-1">
+                  Trips you delete appear here for 30 days in case you change your mind.
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y divide-[#111827]/8 dark:divide-white/8">
+                {recentlyDeletedTrips.map((snap) => {
+                  const expiresAt =
+                    'expiresAt' in snap && typeof snap.expiresAt === 'number'
+                      ? snap.expiresAt
+                      : (snap.deletedAtMs || Date.now()) + 30 * 24 * 60 * 60 * 1000;
+                  const daysLeft = getDaysRemainingInTrash(expiresAt);
+                  const confirming = confirmPermanentDeleteId === snap.session.id;
+                  return (
+                    <div
+                      key={snap.session.id}
+                      className="py-3.5 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-bold text-[#111827] dark:text-[#F3F6FA] truncate">
+                          {snap.session.title}
+                        </p>
+                        <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] mt-0.5 tabular-nums truncate">
+                          {formatDateShort(snap.session.tripDate)} · {snap.session.status === 'completed' ? 'Completed' : 'Unfinished'} · {snap.bills.length} bill{snap.bills.length === 1 ? '' : 's'} · Expires in {daysLeft} day{daysLeft === 1 ? '' : 's'}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {confirming ? (
+                          <>
+                            <button
+                              type="button"
+                              aria-label={`Confirm permanently delete ${snap.session.title}`}
+                              onClick={() => {
+                                setConfirmPermanentDeleteId(null);
+                                void onPermanentDeleteTrip?.(snap.session.id);
+                              }}
+                              className="min-h-[36px] px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              Delete
+                            </button>
+                            <button
+                              type="button"
+                              aria-label="Cancel permanent delete"
+                              onClick={() => setConfirmPermanentDeleteId(null)}
+                              className="w-9 h-9 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-[#5B6472] flex items-center justify-center cursor-pointer"
+                            >
+                              <X className="w-4 h-4" />
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            {onRestoreTrip && (
+                              <button
+                                type="button"
+                                onClick={() => void onRestoreTrip(snap)}
+                                title="Restore trip"
+                                aria-label={`Restore ${snap.session.title}`}
+                                className="min-h-[36px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                Restore
+                              </button>
+                            )}
+                            {onPermanentDeleteTrip && (
+                              <button
+                                type="button"
+                                title="Delete forever"
+                                aria-label={`Delete ${snap.session.title} forever`}
+                                onClick={() => setConfirmPermanentDeleteId(snap.session.id)}
+                                className="w-9 h-9 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/50 text-rose-600 dark:text-rose-400 border border-rose-200/70 dark:border-rose-800/40 flex items-center justify-center cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Trips list */}
       {tab === 'trips' && (
         <div className="space-y-4">
-          {recentlyDeletedTrips.length > 0 && onRestoreTrip && (
-            <div className="rounded-3xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-400/25 p-4 space-y-2.5">
-              <p className="text-xs font-bold text-amber-900 dark:text-amber-200">
-                Recently deleted ({recentlyDeletedTrips.length}) — recoverable this session
-              </p>
-              <div className="divide-y divide-amber-200/70 dark:divide-amber-400/20">
-                {recentlyDeletedTrips.map((snap) => (
-                  <div key={snap.session.id} className="py-2 flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-amber-950 dark:text-amber-100 truncate">
-                        {snap.session.title}
-                      </p>
-                      <p className="text-[11px] text-amber-800 dark:text-amber-300">
-                        {formatDateShort(snap.session.tripDate)} · {snap.session.status === 'completed' ? 'Completed' : 'Unfinished'} · {snap.bills.length} bill{snap.bills.length === 1 ? '' : 's'}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void onRestoreTrip(snap)}
-                      className="min-h-[34px] px-3 rounded-lg bg-white dark:bg-[#151C25] border border-amber-300 dark:border-amber-400/40 text-xs font-bold text-amber-900 dark:text-amber-200 inline-flex items-center gap-1 shrink-0 cursor-pointer"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      Restore
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
+          {recentlyDeletedTrips.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setTab('trash')}
+              className="w-full rounded-2xl bg-amber-50 dark:bg-amber-950/30 hover:bg-amber-100/80 dark:hover:bg-amber-950/45 border border-amber-200/80 dark:border-amber-700/40 px-4 py-2.5 flex items-center justify-between gap-2 text-xs font-bold text-amber-900 dark:text-amber-200 cursor-pointer transition-colors"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Trash2 className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
+                {recentlyDeletedTrips.length} deleted trip{recentlyDeletedTrips.length === 1 ? '' : 's'} in Trash (kept 30 days)
+              </span>
+              <span className="text-amber-800 dark:text-amber-300">Open Trash →</span>
+            </button>
           )}
 
           {filteredSessions.length === 0 ? (

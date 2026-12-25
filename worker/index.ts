@@ -1,9 +1,13 @@
 import {
   handleComparePrices,
   handleEstimatePrices,
+  handleHelpChat,
+  handleLocalRates,
+  handleOnlinePrices,
   handleParseItems,
   handleScanBill,
   handleScanList,
+  handleScanProduct,
 } from '../src/lib/aiHandlers';
 
 interface AssetsFetcher {
@@ -13,7 +17,10 @@ interface AssetsFetcher {
 export interface WorkerEnv {
   ASSETS: AssetsFetcher;
   GEMINI_API_KEY?: string;
+  NVDIA_API_KEY?: string;
+  NVIDIA_API_KEY?: string;
   GEMINI_MODEL?: string;
+  GEMINI_GROUNDED_MODEL?: string;
 }
 
 function jsonResponse(body: Record<string, unknown>, status = 200): Response {
@@ -52,7 +59,9 @@ export default {
 
       const cfg = {
         apiKey: env.GEMINI_API_KEY,
+        nvidiaApiKey: env.NVDIA_API_KEY || env.NVIDIA_API_KEY,
         model: env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
+        groundedModel: env.GEMINI_GROUNDED_MODEL || 'gemini-3.5-flash-lite',
       };
 
       if (url.pathname === '/api/ai/parse-items') {
@@ -73,6 +82,22 @@ export default {
       }
       if (url.pathname === '/api/ai/compare-prices') {
         const res = await handleComparePrices(body, cfg);
+        return jsonResponse(res.body, res.status);
+      }
+      if (url.pathname === '/api/ai/online-prices') {
+        const res = await handleOnlinePrices(body, cfg);
+        return jsonResponse(res.body, res.status);
+      }
+      if (url.pathname === '/api/ai/local-rates') {
+        const res = await handleLocalRates(body, cfg);
+        return jsonResponse(res.body, res.status);
+      }
+      if (url.pathname === '/api/ai/help-chat') {
+        const res = await handleHelpChat(body, cfg);
+        return jsonResponse(res.body, res.status);
+      }
+      if (url.pathname === '/api/ai/scan-product') {
+        const res = await handleScanProduct(body, cfg);
         return jsonResponse(res.body, res.status);
       }
 

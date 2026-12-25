@@ -1,7 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Download,
   ExternalLink,
@@ -24,6 +26,7 @@ import type { ActualPurchase, Bill, ShoppingSession, WhatsAppContact } from '../
 import {
   buildBillsCSVFile,
   buildBillsPDFFile,
+  buildBillsXLSXFile,
   buildChecklistPDFFile,
   buildEstimateCSVFile,
   buildEstimatePDFFile,
@@ -54,6 +57,7 @@ import {
   type ShareableItemInput,
 } from '../lib/shareList';
 import { formatDateShort, formatINR } from '../lib/units';
+import { useBackButtonLayer } from '../lib/navigation';
 
 export type ShareSourceMode =
   | 'list'
@@ -134,10 +138,9 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
   hideFileExports = false,
   onCopied,
 }) => {
-  // Modal active primary tab
-  const [activeTab, setActiveTab] = useState<'share' | 'download' | 'receipts'>('share');
-  // Live Preview Studio toggle: Visual Card vs WhatsApp Text
+  // Preview mode: clean white receipt card vs WhatsApp text
   const [previewMode, setPreviewMode] = useState<'visual' | 'text'>('visual');
+  const [showReceiptsView, setShowReceiptsView] = useState(false);
 
   // Multi-source switcher
   const [selectedSourceId, setSelectedSourceId] = useState<string>('');
@@ -169,6 +172,16 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
   >(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [showContactsRow, setShowContactsRow] = useState(false);
+
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useBackButtonLayer(open, () => onCloseRef.current(), 'share-studio');
 
   const getOptionCount = (opt: ShareSourceOption) => {
     if (typeof opt.count === 'number') return opt.count;
@@ -275,7 +288,9 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
     setIncludeReportItems(false);
     setTripScope('all');
     setFilterSection('all');
-    setActiveTab('share');
+    setShowReceiptsView(false);
+    setExportMenuOpen(false);
+    setShowContactsRow(false);
     if (reportSessions.length > 0) {
       setSelectedTripId((prev) =>
         reportSessions.some((s) => s.id === prev) ? prev : reportSessions[0].id,
@@ -289,7 +304,7 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
     };
     window.addEventListener('keydown', onKey);
     return () => {
@@ -297,7 +312,13 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
       window.removeEventListener('keydown', onKey);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, showRemainingToggle, onClose]);
+  }, [open, showRemainingToggle]);
+
+  useEffect(() => {
+    if (hideFileExports && exportMenuOpen) {
+      setExportMenuOpen(false);
+    }
+  }, [hideFileExports, exportMenuOpen]);
 
   // Lazily load purchases when viewing an individual trip with itemized view
   useEffect(() => {
@@ -349,6 +370,15 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
     }
     return false;
   }, [activeMode, filteredEstimateItems.length, activeCompletedReport, reportSessions.length]);
+
+  const hasExportableContent = useMemo(() => {
+    if (activeMode === 'list') return activeItems.length > 0;
+    if (activeMode === 'estimate') return filteredEstimateItems.length > 0;
+    if (activeMode === 'completed_trip') return Boolean(activeCompletedReport);
+    if (activeMode === 'trips_report') return reportSessions.length > 0;
+    if (activeMode === 'bills_report') return Boolean(activeBillsReport?.bills.length);
+    return false;
+  }, [activeMode, activeItems.length, filteredEstimateItems.length, activeCompletedReport, reportSessions.length, activeBillsReport]);
 
   const canNativeShareFiles = useMemo(() => supportsNativeFileShare(), []);
 
@@ -503,14 +533,15 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
 
     if (activeMode === 'completed_trip' && activeCompletedReport) {
       const purchasesList =
-        activeCompletedReport.purchases ||
-        (activeCompletedReport.liveItems || []).map((li) => ({
-          itemName: li.name,
-          quantityPurchased: li.actualQuantity > 0 ? li.actualQuantity : li.quantity,
-          unit: li.unit,
-          totalPrice: li.actualTotal,
-          category: li.category,
-        }));
+        activeCompletedReport.purchases && activeCompletedReport.purchases.length > 0
+          ? activeCompletedReport.purchases
+          : (activeCompletedReport.liveItems || []).map((li) => ({
+              itemName: li.substituteName || li.name,
+              quantityPurchased: li.actualQuantity > 0 ? li.actualQuantity : li.quantity,
+              unit: li.unit,
+              totalPrice: li.actualTotal || li.estimatedTotal || 0,
+              category: li.category,
+            }));
 
       // Compute category breakdown
       const catMap = new Map<string, number>();
@@ -540,15 +571,76 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
       });
     }
 
-    // Default multi-trip or bills PNG summary
+    if (activeMode === 'bills_report' && activeBillsReport) {
+      const totalAmount = activeBillsReport.bills.reduce((s, b) => s + (b.totalAmount || 0), 0);
+      const verifiedCount = activeBillsReport.bills.filter((b) => b.status === 'verified').length;
+      return generateReceiptCardPNG({
+        title: activeBillsReport.title,
+        subtitle: `${activeBillsReport.bills.length} Bills · ${verifiedCount} Verified`,
+        actualTotal: totalAmount,
+        items: activeBillsReport.bills.slice(0, 14).map((b) => ({
+          name: b.shopName || 'Store Bill',
+          quantity: 1,
+          unit: b.purchaseDate || 'bill',
+          price: b.totalAmount || 0,
+        })),
+        filename: sanitizeExportFilename(activeBillsReport.title, 'png'),
+      });
+    }
+
+    if (activeMode === 'trips_report' && tripScope === 'single' && selectedIndividualTrip) {
+      const purchasesMap = includeReportItems
+        ? await ensurePurchasesFor([selectedIndividualTrip])
+        : mergedPurchases;
+      const tripPurchases = purchasesMap[selectedIndividualTrip.id] || [];
+      const catMap = new Map<string, number>();
+      for (const p of tripPurchases) {
+        const cat = p.category || 'Groceries';
+        catMap.set(cat, (catMap.get(cat) || 0) + (p.totalPrice || 0));
+      }
+      const categoryBreakdown = Array.from(catMap.entries()).map(([name, total]) => ({
+        name,
+        total,
+      }));
+      return generateReceiptCardPNG({
+        title: selectedIndividualTrip.title,
+        subtitle: `Completed Trip · ${formatDateShort(selectedIndividualTrip.tripDate)}`,
+        estimatedTotal: selectedIndividualTrip.estimatedTotal,
+        actualTotal: selectedIndividualTrip.finalActualTotal,
+        savings: selectedIndividualTrip.savingsOrOverspend,
+        items:
+          includeReportItems && tripPurchases.length > 0
+            ? tripPurchases.map((p) => ({
+                name: p.substituteName || p.itemName,
+                quantity: p.quantityPurchased || p.plannedQuantity || 1,
+                unit: p.unit || 'unit',
+                price: p.totalPrice || 0,
+              }))
+            : [
+                {
+                  name: selectedIndividualTrip.shopNames.join(', ') || 'Trip Total',
+                  quantity: selectedIndividualTrip.purchasedCount || 1,
+                  unit: 'items',
+                  price: selectedIndividualTrip.finalActualTotal,
+                },
+              ],
+        categoryBreakdown,
+        filename: sanitizeExportFilename(
+          `${selectedIndividualTrip.title}-${selectedIndividualTrip.tripDate}`,
+          'png',
+        ),
+      });
+    }
+
+    // Multi-trip PNG summary
     return generateReceiptCardPNG({
       title: activeTitle,
       subtitle: `${reportSessions.length} Completed Trips Summary`,
       actualTotal: reportSessions.reduce((s, t) => s + t.finalActualTotal, 0),
-      items: reportSessions.slice(0, 10).map((t) => ({
+      items: reportSessions.slice(0, 12).map((t) => ({
         name: t.title,
         quantity: 1,
-        unit: 'trip',
+        unit: formatDateShort(t.tripDate),
         price: t.finalActualTotal,
       })),
       filename: sanitizeExportFilename(activeTitle, 'png'),
@@ -670,8 +762,15 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
           filteredEstimateItems,
           filename,
         );
+      } else if (activeMode === 'bills_report' && activeBillsReport) {
+        const filename = sanitizeExportFilename(activeBillsReport.title, 'xlsx');
+        file = await buildBillsXLSXFile(
+          activeBillsReport.title,
+          activeBillsReport.bills,
+          filename,
+        );
       } else {
-        // Fallback for list or bills: build structured Excel via estimate generator
+        // Fallback for list: build structured Excel via estimate generator
         const filename = sanitizeExportFilename(activeTitle, 'xlsx');
         file = await buildEstimateXLSXFile(
           activeTitle,
@@ -847,9 +946,32 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
           completedAtMs: Date.now(),
           tripDate: activeCompletedReport.tripDate,
         };
-        const map = activeCompletedReport.purchases?.length
-          ? { [sessionObj.id]: activeCompletedReport.purchases }
-          : {};
+        const map: Record<string, ActualPurchase[]> =
+          activeCompletedReport.purchases && activeCompletedReport.purchases.length > 0
+            ? { [sessionObj.id]: activeCompletedReport.purchases }
+            : activeCompletedReport.liveItems && activeCompletedReport.liveItems.length > 0
+            ? {
+                [sessionObj.id]: activeCompletedReport.liveItems.map((li) => ({
+                  id: li.id,
+                  ownerId: li.ownerId,
+                  sessionId: sessionObj.id,
+                  sourceItemId: li.id,
+                  itemName: li.name,
+                  category: li.category,
+                  plannedQuantity: li.quantity,
+                  quantityPurchased: li.actualQuantity > 0 ? li.actualQuantity : li.quantity,
+                  unit: li.unit,
+                  estimatedUnitPrice: li.estimatedUnitPrice,
+                  estimatedTotal: li.estimatedTotal,
+                  unitPrice: li.actualUnitPrice,
+                  totalPrice: li.actualTotal,
+                  shopName: li.shopName,
+                  status: li.status,
+                  substituteName: li.substituteName,
+                  notes: li.notes || '',
+                })),
+              }
+            : {};
         file = buildTripsCSVFile([sessionObj], map, sanitizeExportFilename(sessionObj.title, 'csv'));
       } else if (activeMode === 'trips_report' && activeTripsReport) {
         const targetSessions =
@@ -943,6 +1065,7 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
 
   const dialogContent = (
     <div
+      data-shopmint-share-modal="true"
       className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-5"
       role="dialog"
       aria-modal="true"
@@ -953,162 +1076,126 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
         className="w-full max-w-2xl bg-white dark:bg-[#151C25] text-[#111827] dark:text-[#F3F6FA] rounded-3xl shadow-2xl border border-[#111827]/8 dark:border-white/10 max-h-[92dvh] flex flex-col overflow-hidden sm-fade-up"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Deep Emerald Studio Header */}
-        <div className="shrink-0 px-5 pt-4 pb-3.5 border-b border-[#111827]/7 dark:border-white/8 bg-[#0A5C48] text-white flex items-start justify-between gap-3">
+        {/* Slim Header */}
+        <div className="shrink-0 px-4 sm:px-5 pt-3.5 pb-3 border-b border-[#111827]/8 dark:border-white/8 bg-white dark:bg-[#151C25] flex items-center justify-between gap-2.5">
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-bold uppercase tracking-wider text-[#F2A93B] flex items-center gap-1">
-                <Sparkles className="w-3.5 h-3.5" />
-                Live Studio
-              </span>
-              <span className="text-white/40">·</span>
-              <span className="text-xs text-emerald-100 font-medium truncate">{activeTitle}</span>
-            </div>
-            <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-white mt-0.5">
+            <h2 className="text-base sm:text-lg font-extrabold tracking-tight text-[#111827] dark:text-[#F3F6FA] leading-tight truncate">
               {heading}
             </h2>
-            <p className="text-xs text-emerald-100/80 mt-0.5 line-clamp-1">{subtitle}</p>
+            <p className="text-[11px] text-[#5B6472] dark:text-[#9CA7B5] truncate mt-0.5">
+              {activeTitle}
+            </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close share dialog"
-            className="min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center text-white/80 hover:text-white hover:bg-white/10 cursor-pointer shrink-0 transition-colors"
+            className="h-9 w-9 rounded-xl flex items-center justify-center text-[#5B6472] dark:text-[#9CA7B5] hover:text-[#111827] dark:hover:text-white hover:bg-[#F4F6F9] dark:hover:bg-[#1C2531] cursor-pointer shrink-0 transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Tab Rail: Send & Share | Download & Export | Scanned Bills */}
-        <div className="shrink-0 px-5 pt-3 pb-2 bg-white dark:bg-[#151C25] border-b border-[#111827]/7 dark:border-white/8 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
-          <div className="flex items-center gap-1.5 p-1 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218]">
+        {/* Single Compact Preview Rail: Card | Text (+ Bills only when receipts exist) */}
+        <div className="shrink-0 px-4 sm:px-5 py-2 bg-[#F8FAFC] dark:bg-[#111823] border-b border-[#111827]/7 dark:border-white/8 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[#E9EEF4] dark:bg-[#0D1218]">
             <button
               type="button"
-              onClick={() => setActiveTab('share')}
-              className={`min-h-[36px] px-3.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                activeTab === 'share'
+              onClick={() => {
+                setShowReceiptsView(false);
+                setPreviewMode('visual');
+              }}
+              aria-label="Visual Receipt Card preview"
+              className={`min-h-[32px] px-3 rounded-md text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                !showReceiptsView && previewMode === 'visual'
                   ? 'bg-white dark:bg-[#1C2531] text-[#0A5C48] dark:text-[#5FD1B6] shadow-xs'
-                  : 'text-[#5B6472] dark:text-[#9CA7B5] hover:text-[#111827] dark:hover:text-white'
+                  : 'text-[#5B6472] dark:text-[#9CA7B5]'
               }`}
             >
-              <Share2 className="w-3.5 h-3.5" />
-              Send &amp; Share
+              <Eye className="w-3.5 h-3.5 shrink-0" />
+              <span>Card</span>
             </button>
             <button
               type="button"
-              onClick={() => setActiveTab('download')}
-              className={`min-h-[36px] px-3.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                activeTab === 'download'
+              onClick={() => {
+                setShowReceiptsView(false);
+                setPreviewMode('text');
+              }}
+              aria-label="WhatsApp Text preview"
+              className={`min-h-[32px] px-3 rounded-md text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                !showReceiptsView && previewMode === 'text'
                   ? 'bg-white dark:bg-[#1C2531] text-[#0A5C48] dark:text-[#5FD1B6] shadow-xs'
-                  : 'text-[#5B6472] dark:text-[#9CA7B5] hover:text-[#111827] dark:hover:text-white'
+                  : 'text-[#5B6472] dark:text-[#9CA7B5]'
               }`}
             >
-              <Download className="w-3.5 h-3.5" />
-              Download &amp; Export
+              <FileText className="w-3.5 h-3.5 shrink-0" />
+              <span>Text</span>
             </button>
-            {attachedBills.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('receipts')}
-                className={`min-h-[36px] px-3.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                  activeTab === 'receipts'
-                    ? 'bg-white dark:bg-[#1C2531] text-[#0A5C48] dark:text-[#5FD1B6] shadow-xs'
-                    : 'text-[#5B6472] dark:text-[#9CA7B5] hover:text-[#111827] dark:hover:text-white'
-                }`}
-              >
-                <Receipt className="w-3.5 h-3.5" />
-                Bills ({attachedBills.length})
-              </button>
-            )}
           </div>
 
-          {/* Preview Format Switcher */}
-          <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#F4F6F9] dark:bg-[#0D1218]">
+          {attachedBills.length > 0 && (
             <button
               type="button"
-              onClick={() => setPreviewMode('visual')}
-              title="View formatted visual card"
-              className={`min-h-[30px] px-2.5 rounded-md text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer ${
-                previewMode === 'visual'
-                  ? 'bg-white dark:bg-[#1C2531] text-[#0A5C48] dark:text-[#5FD1B6] shadow-xs'
-                  : 'text-[#5B6472] dark:text-[#9CA7B5]'
+              onClick={() => setShowReceiptsView((v) => !v)}
+              className={`min-h-[32px] px-2.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap border ${
+                showReceiptsView
+                  ? 'bg-[#0A5C48] border-[#0A5C48] text-white'
+                  : 'bg-white dark:bg-[#1C2531] border-[#111827]/10 dark:border-white/10 text-[#111827] dark:text-[#F3F6FA]'
               }`}
             >
-              <Eye className="w-3 h-3" />
-              Visual Card
+              <Receipt className="w-3.5 h-3.5 shrink-0" />
+              <span>Bills ({attachedBills.length})</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setPreviewMode('text')}
-              title="View WhatsApp formatted text"
-              className={`min-h-[30px] px-2.5 rounded-md text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer ${
-                previewMode === 'text'
-                  ? 'bg-white dark:bg-[#1C2531] text-[#0A5C48] dark:text-[#5FD1B6] shadow-xs'
-                  : 'text-[#5B6472] dark:text-[#9CA7B5]'
-              }`}
-            >
-              <FileText className="w-3 h-3" />
-              WhatsApp Text
-            </button>
-          </div>
+          )}
         </div>
 
-        {/* Scrollable Studio Content */}
-        <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4">
-          {/* Multi-Source Switcher (when multiple lists or reports exist) */}
-          {sourceOptions && sourceOptions.length > 1 && (
-            <div className="flex items-center gap-1 p-1 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] overflow-x-auto no-scrollbar">
-              {sourceOptions.map((src) => {
-                const isSelected = effectiveSource?.id === src.id;
-                return (
-                  <button
-                    key={src.id}
-                    type="button"
-                    onClick={() => setSelectedSourceId(src.id)}
-                    className={`flex-1 min-h-[38px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-                      isSelected
-                        ? 'bg-white dark:bg-[#1C2531] text-[#111827] dark:text-[#F3F6FA] shadow-xs'
-                        : 'text-[#5B6472] dark:text-[#9CA7B5] hover:text-[#111827] dark:hover:text-white'
-                    }`}
-                  >
-                    {src.label}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+        {/* Scrollable Content */}
+        <div
+          className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 py-3 space-y-2.5 bg-[#EEF1F5] dark:bg-[#0B0F15]"
+          onClick={() => {
+            if (exportMenuOpen) setExportMenuOpen(false);
+          }}
+        >
+          {/* Compact Source & Section Filter Strip */}
+          {((sourceOptions && sourceOptions.length > 1) || availableSections.length > 1) && (
+            <div className="flex flex-wrap items-center gap-2">
+              {sourceOptions && sourceOptions.length > 1 && (
+                <div className="flex-1 min-w-[160px] flex items-center gap-1 p-0.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] overflow-x-auto no-scrollbar">
+                  {sourceOptions.map((src) => {
+                    const isSelected = effectiveSource?.id === src.id;
+                    return (
+                      <button
+                        key={src.id}
+                        type="button"
+                        onClick={() => setSelectedSourceId(src.id)}
+                        className={`flex-1 min-h-[34px] px-2.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'bg-white dark:bg-[#1C2531] text-[#111827] dark:text-[#F3F6FA] shadow-xs'
+                            : 'text-[#5B6472] dark:text-[#9CA7B5] hover:text-[#111827] dark:hover:text-white'
+                        }`}
+                      >
+                        {src.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
-          {/* Section / Store Dispatch Filter (if applicable) */}
-          {availableSections.length > 1 && (
-            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5">
-              <span className="text-[11px] font-bold text-[#5B6472] dark:text-[#9CA7B5] uppercase tracking-wider shrink-0">
-                Filter Section:
-              </span>
-              <button
-                type="button"
-                onClick={() => setFilterSection('all')}
-                className={`min-h-[32px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-                  filterSection === 'all'
-                    ? 'bg-[#0A5C48] text-white shadow-xs'
-                    : 'bg-[#F4F6F9] dark:bg-[#0D1218] text-[#5B6472] dark:text-[#9CA7B5]'
-                }`}
-              >
-                All Sections ({rawItems.length})
-              </button>
-              {availableSections.map((sec) => (
-                <button
-                  key={sec}
-                  type="button"
-                  onClick={() => setFilterSection(sec)}
-                  className={`min-h-[32px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-                    filterSection === sec
-                      ? 'bg-[#0A5C48] text-white shadow-xs'
-                      : 'bg-[#F4F6F9] dark:bg-[#0D1218] text-[#5B6472] dark:text-[#9CA7B5]'
-                  }`}
+              {availableSections.length > 1 && (
+                <select
+                  aria-label="Filter by section"
+                  value={filterSection}
+                  onChange={(e) => setFilterSection(e.target.value)}
+                  className="min-h-[36px] px-3 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-xs font-semibold text-[#111827] dark:text-[#F3F6FA] border border-[#111827]/8 dark:border-white/10 focus:outline-none focus:ring-2 focus:ring-[#0A5C48]/30"
                 >
-                  {sec}
-                </button>
-              ))}
+                  <option value="all">All sections ({rawItems.length})</option>
+                  {availableSections.map((sec) => (
+                    <option key={sec} value={sec}>
+                      {sec}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
           )}
 
@@ -1213,15 +1300,15 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
             </div>
           )}
 
-          {/* Report Itemized Toggle */}
-          {activeMode !== 'list' && hasReportItems && (
-            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218]">
+          {/* Report Itemized Toggle (duplicate Share/Download buttons removed) */}
+          {!showReceiptsView && activeMode !== 'list' && hasReportItems && (
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-white/80 dark:bg-[#151C25] border border-[#111827]/7 dark:border-white/8">
               <button
                 type="button"
                 onClick={() => setIncludeReportItems(false)}
-                className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                   !includeReportItems
-                    ? 'bg-white dark:bg-[#1C2531] text-[#111827] dark:text-[#F3F6FA] shadow-xs'
+                    ? 'bg-[#0A5C48] text-white shadow-xs'
                     : 'text-[#5B6472] dark:text-[#9CA7B5]'
                 }`}
               >
@@ -1230,9 +1317,9 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
               <button
                 type="button"
                 onClick={() => setIncludeReportItems(true)}
-                className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                   includeReportItems
-                    ? 'bg-white dark:bg-[#1C2531] text-[#111827] dark:text-[#F3F6FA] shadow-xs'
+                    ? 'bg-[#0A5C48] text-white shadow-xs'
                     : 'text-[#5B6472] dark:text-[#9CA7B5]'
                 }`}
               >
@@ -1241,60 +1328,107 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
             </div>
           )}
 
-          {/* Live Preview Studio Area */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-[#5B6472] dark:text-[#9CA7B5]">
-                {previewMode === 'visual' ? 'Visual Card WYSIWYG Preview' : 'WhatsApp Text Preview'}
-              </span>
-              {loadingSingleItems && (
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0A5C48] dark:text-[#5FD1B6]">
-                  <Loader2 className="w-3 h-3 animate-spin" />
-                  Loading items…
-                </span>
-              )}
+          {/* Attached Bills Gallery (only when Bills toggle is active) */}
+          {showReceiptsView ? (
+            <div className="space-y-3">
+              <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5]">
+                {attachedBills.length} scanned receipt{attachedBills.length === 1 ? '' : 's'} attached:
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {attachedBills.map((b) => (
+                  <div
+                    key={b.id}
+                    className="p-3.5 rounded-2xl border border-[#E2E8F0] dark:border-white/10 bg-white dark:bg-[#151C25] space-y-2 flex flex-col justify-between"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="font-bold text-xs truncate">{b.shopName || 'Store Bill'}</span>
+                        <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300">
+                          {b.status}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#5B6472] mt-0.5 tabular-nums">
+                        {b.purchaseDate} · {formatINR(b.totalAmount || 0)}
+                      </p>
+                      {b.receiptNumber && (
+                        <p className="text-[10px] text-[#5B6472]">Receipt #{b.receiptNumber}</p>
+                      )}
+                    </div>
+                    <div className="pt-1">
+                      {b.driveWebViewLink ? (
+                        <a
+                          href={b.driveWebViewLink}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="min-h-[32px] px-2.5 rounded-lg bg-[#F4F6F9] dark:bg-[#0D1218] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          Open Receipt
+                        </a>
+                      ) : (
+                        <span className="text-[11px] text-[#5B6472]">Receipt recorded</span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
+          ) : (
+          /* Clean White Receipt Preview (1:1 mirror of exported PNG) */
+          <div className="space-y-2">
+            {loadingSingleItems && (
+              <p className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0A5C48] dark:text-[#5FD1B6]">
+                <Loader2 className="w-3 h-3 animate-spin" />
+                Loading items…
+              </p>
+            )}
 
             {previewMode === 'visual' ? (
-              /* High-Fidelity Branded Card Preview */
-              <div className="rounded-2xl border border-[#111827]/10 dark:border-white/10 bg-white dark:bg-[#1A232E] overflow-hidden shadow-sm">
-                {/* Visual Header */}
-                <div className="bg-[#0A5C48] text-white p-4">
+              <div className="rounded-2xl border border-[#E2E8F0] bg-white text-[#0F172A] overflow-hidden shadow-sm">
+                {/* Clean Minimal Brand Header (no heavy dark block) */}
+                <div className="px-4 sm:px-5 pt-4 pb-3 border-b border-[#E2E8F0]">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-[#F2A93B]">✦ ShopMint</span>
-                    <span className="text-[11px] text-emerald-100/70">Verified Summary</span>
+                    <span className="text-xs font-extrabold text-[#0A5C48]">✦ ShopMint</span>
+                    <span className="text-[11px] text-[#64748B] truncate tabular-nums">
+                      {activeMode === 'estimate' && activeEstimateReport
+                        ? `Planned ${formatDateShort(activeEstimateReport.tripDate)}`
+                        : activeMode === 'completed_trip' && activeCompletedReport
+                        ? `Completed ${formatDateShort(activeCompletedReport.tripDate)}`
+                        : activeMode === 'trips_report'
+                        ? tripScope === 'single' && selectedIndividualTrip
+                          ? `Completed ${formatDateShort(selectedIndividualTrip.tripDate)}`
+                          : `${reportSessions.length} Completed Trips`
+                        : activeMode === 'bills_report' && activeBillsReport
+                        ? `${activeBillsReport.bills.length} Bills`
+                        : `${activeItems.length} items`}
+                    </span>
                   </div>
-                  <h3 className="text-base sm:text-lg font-extrabold mt-1 truncate">
-                    {filterSection === 'all' ? activeTitle : `${activeTitle} (${filterSection})`}
+                  <h3 className="text-base sm:text-lg font-extrabold tracking-tight text-[#0F172A] mt-1 truncate">
+                    {activeMode === 'trips_report' && tripScope === 'single' && selectedIndividualTrip
+                      ? selectedIndividualTrip.title
+                      : filterSection === 'all'
+                      ? activeTitle
+                      : `${activeTitle} (${filterSection})`}
                   </h3>
-                  <p className="text-xs text-emerald-100/80">
-                    {activeMode === 'estimate' && activeEstimateReport
-                      ? `Planned for ${formatDateShort(activeEstimateReport.tripDate)}`
-                      : activeMode === 'completed_trip' && activeCompletedReport
-                      ? `Completed on ${formatDateShort(activeCompletedReport.tripDate)}`
-                      : activeMode === 'trips_report'
-                      ? `${reportSessions.length} Completed Trips`
-                      : `${activeItems.length} items planned`}
-                  </p>
                 </div>
 
-                {/* Visual KPI Tiles */}
-                <div className="grid grid-cols-3 divide-x divide-[#111827]/7 dark:divide-white/8 bg-[#F4F6F9] dark:bg-[#0D1218] p-3 text-center border-b border-[#111827]/7 dark:border-white/8">
+                {/* Clean White Receipt KPI Band + Dashed Perforation */}
+                <div className="grid grid-cols-3 divide-x divide-[#E2E8F0] px-2 py-3 text-center border-b border-dashed border-[#CBD5E1] bg-white text-[#0F172A]">
                   {activeMode === 'list' && (
                     <>
                       <div>
-                        <p className="text-[10px] text-[#5B6472] uppercase font-semibold">Total Items</p>
-                        <p className="text-base font-extrabold tabular-nums">{activeItems.length}</p>
+                        <p className="text-[10px] text-[#64748B] uppercase font-semibold">Total Items</p>
+                        <p className="text-base font-extrabold tabular-nums text-[#0F172A]">{activeItems.length}</p>
                       </div>
                       <div>
-                        <p className="text-[10px] text-[#5B6472] uppercase font-semibold">Sections</p>
-                        <p className="text-base font-extrabold tabular-nums">
+                        <p className="text-[10px] text-[#64748B] uppercase font-semibold">Sections</p>
+                        <p className="text-base font-extrabold tabular-nums text-[#0F172A]">
                           {new Set(activeItems.map((i) => i.section || 'General')).size}
                         </p>
                       </div>
                       <div>
-                        <p className="text-[10px] text-[#5B6472] uppercase font-semibold">Estimated</p>
-                        <p className="text-base font-extrabold text-[#0A5C48] dark:text-[#5FD1B6] tabular-nums">
+                        <p className="text-[10px] text-[#64748B] uppercase font-semibold">Estimated</p>
+                        <p className="text-base font-extrabold text-[#0A5C48] tabular-nums">
                           {formatINR(activeItems.reduce((s, i) => s + (i.estimatedTotal || 0), 0))}
                         </p>
                       </div>
@@ -1304,20 +1438,20 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
                   {activeMode === 'estimate' && activeEstimateReport && (
                     <>
                       <div>
-                        <p className="text-[10px] text-[#5B6472] uppercase font-semibold">Budget</p>
-                        <p className="text-base font-extrabold tabular-nums">
+                        <p className="text-[10px] text-[#64748B] uppercase font-semibold">Budget</p>
+                        <p className="text-base font-extrabold tabular-nums text-[#0F172A]">
                           {formatINR(activeEstimateReport.totalEstimated)}
                         </p>
                       </div>
                       <div>
-                        <p className="text-[10px] text-[#5B6472] uppercase font-semibold">Estimated</p>
-                        <p className="text-base font-extrabold text-[#0A5C48] dark:text-[#5FD1B6] tabular-nums">
+                        <p className="text-[10px] text-[#64748B] uppercase font-semibold">Estimated</p>
+                        <p className="text-base font-extrabold text-[#0A5C48] tabular-nums">
                           {formatINR(filteredEstimateItems.reduce((s, i) => s + (i.estimatedTotal || 0), 0))}
                         </p>
                       </div>
                       <div>
-                        <p className="text-[10px] text-[#5B6472] uppercase font-semibold">Line Items</p>
-                        <p className="text-base font-extrabold tabular-nums">{filteredEstimateItems.length}</p>
+                        <p className="text-[10px] text-[#64748B] uppercase font-semibold">Line Items</p>
+                        <p className="text-base font-extrabold tabular-nums text-[#0F172A]">{filteredEstimateItems.length}</p>
                       </div>
                     </>
                   )}
@@ -1325,26 +1459,26 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
                   {activeMode === 'completed_trip' && activeCompletedReport && (
                     <>
                       <div>
-                        <p className="text-[10px] text-[#5B6472] uppercase font-semibold">Estimated</p>
-                        <p className="text-base font-extrabold tabular-nums">
+                        <p className="text-[10px] text-[#64748B] uppercase font-semibold">Estimated</p>
+                        <p className="text-base font-extrabold tabular-nums text-[#0F172A]">
                           {formatINR(activeCompletedReport.estimatedTotal)}
                         </p>
                       </div>
                       <div>
-                        <p className="text-[10px] text-[#5B6472] uppercase font-semibold">Final Spent</p>
-                        <p className="text-base font-extrabold text-[#0A5C48] dark:text-[#5FD1B6] tabular-nums">
+                        <p className="text-[10px] text-[#64748B] uppercase font-semibold">Final Spent</p>
+                        <p className="text-base font-extrabold text-[#0A5C48] tabular-nums">
                           {formatINR(activeCompletedReport.finalActualTotal)}
                         </p>
                       </div>
                       <div>
-                        <p className="text-[10px] text-[#5B6472] uppercase font-semibold">
+                        <p className="text-[10px] text-[#64748B] uppercase font-semibold">
                           {activeCompletedReport.savingsOrOverspend >= 0 ? 'Saved' : 'Overspent'}
                         </p>
                         <p
                           className={`text-base font-extrabold tabular-nums ${
                             activeCompletedReport.savingsOrOverspend >= 0
-                              ? 'text-emerald-700 dark:text-emerald-400'
-                              : 'text-[#B94B12] dark:text-[#FFB48C]'
+                              ? 'text-[#0A5C48]'
+                              : 'text-[#C24A0E]'
                           }`}
                         >
                           {formatINR(Math.abs(activeCompletedReport.savingsOrOverspend))}
@@ -1354,45 +1488,76 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
                   )}
 
                   {activeMode === 'trips_report' && (
-                    <>
-                      <div>
-                        <p className="text-[10px] text-[#5B6472] uppercase font-semibold">Trips</p>
-                        <p className="text-base font-extrabold tabular-nums">{reportSessions.length}</p>
-                      </div>
-                      <div>
-                        <p className="text-[10px] text-[#5B6472] uppercase font-semibold">Total Spent</p>
-                        <p className="text-base font-extrabold text-[#0A5C48] dark:text-[#5FD1B6] tabular-nums">
-                          {formatINR(reportSessions.reduce((s, t) => s + t.finalActualTotal, 0))}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-[10px] text-[#5B6472] uppercase font-semibold">Avg / Trip</p>
-                        <p className="text-base font-extrabold tabular-nums">
-                          {formatINR(
-                            reportSessions.length
-                              ? reportSessions.reduce((s, t) => s + t.finalActualTotal, 0) / reportSessions.length
-                              : 0,
-                          )}
-                        </p>
-                      </div>
-                    </>
+                    tripScope === 'single' && selectedIndividualTrip ? (
+                      <>
+                        <div>
+                          <p className="text-[10px] text-[#64748B] uppercase font-semibold">Estimated</p>
+                          <p className="text-base font-extrabold tabular-nums text-[#0F172A]">
+                            {formatINR(selectedIndividualTrip.estimatedTotal)}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[10px] text-[#64748B] uppercase font-semibold">Final Spent</p>
+                          <p className="text-base font-extrabold text-[#0A5C48] tabular-nums">
+                            {formatINR(selectedIndividualTrip.finalActualTotal)}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[10px] text-[#64748B] uppercase font-semibold">
+                            {selectedIndividualTrip.savingsOrOverspend >= 0 ? 'Saved' : 'Overspent'}
+                          </p>
+                          <p
+                            className={`text-base font-extrabold tabular-nums ${
+                              selectedIndividualTrip.savingsOrOverspend >= 0
+                                ? 'text-[#0A5C48]'
+                                : 'text-[#C24A0E]'
+                            }`}
+                          >
+                            {formatINR(Math.abs(selectedIndividualTrip.savingsOrOverspend))}
+                          </p>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div>
+                          <p className="text-[10px] text-[#64748B] uppercase font-semibold">Trips</p>
+                          <p className="text-base font-extrabold tabular-nums text-[#0F172A]">{reportSessions.length}</p>
+                        </div>
+                        <div>
+                          <p className="text-[10px] text-[#64748B] uppercase font-semibold">Total Spent</p>
+                          <p className="text-base font-extrabold text-[#0A5C48] tabular-nums">
+                            {formatINR(reportSessions.reduce((s, t) => s + t.finalActualTotal, 0))}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[10px] text-[#64748B] uppercase font-semibold">Avg / Trip</p>
+                          <p className="text-base font-extrabold tabular-nums text-[#0F172A]">
+                            {formatINR(
+                              reportSessions.length
+                                ? reportSessions.reduce((s, t) => s + t.finalActualTotal, 0) / reportSessions.length
+                                : 0,
+                            )}
+                          </p>
+                        </div>
+                      </>
+                    )
                   )}
 
                   {activeMode === 'bills_report' && activeBillsReport && (
                     <>
                       <div>
-                        <p className="text-[10px] text-[#5B6472] uppercase font-semibold">Total Bills</p>
-                        <p className="text-base font-extrabold tabular-nums">{activeBillsReport.bills.length}</p>
+                        <p className="text-[10px] text-[#64748B] uppercase font-semibold">Total Bills</p>
+                        <p className="text-base font-extrabold tabular-nums text-[#0F172A]">{activeBillsReport.bills.length}</p>
                       </div>
                       <div>
-                        <p className="text-[10px] text-[#5B6472] uppercase font-semibold">Total Amount</p>
-                        <p className="text-base font-extrabold text-[#0A5C48] dark:text-[#5FD1B6] tabular-nums">
+                        <p className="text-[10px] text-[#64748B] uppercase font-semibold">Total Amount</p>
+                        <p className="text-base font-extrabold text-[#0A5C48] tabular-nums">
                           {formatINR(activeBillsReport.bills.reduce((s, b) => s + (b.totalAmount || 0), 0))}
                         </p>
                       </div>
                       <div>
-                        <p className="text-[10px] text-[#5B6472] uppercase font-semibold">Verified</p>
-                        <p className="text-base font-extrabold tabular-nums">
+                        <p className="text-[10px] text-[#64748B] uppercase font-semibold">Verified</p>
+                        <p className="text-base font-extrabold tabular-nums text-[#0F172A]">
                           {activeBillsReport.bills.filter((b) => b.status === 'verified').length}
                         </p>
                       </div>
@@ -1400,29 +1565,29 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
                   )}
                 </div>
 
-                {/* Visual Line Items Preview */}
-                <div className="max-h-56 overflow-y-auto divide-y divide-[#111827]/7 dark:divide-white/8 px-4 py-2">
+                {/* Visual Line Items Preview (height-capped white receipt paper) */}
+                <div className="max-h-44 sm:max-h-56 overflow-y-auto divide-y divide-[#F1F5F9] px-4 sm:px-5 py-1.5 bg-white text-[#0F172A]">
                   {activeMode === 'list' && (
                     <>
                       {activeItems.slice(0, 15).map((item) => (
                         <div key={item.id} className="py-2 flex items-center justify-between gap-3 text-xs">
                           <div className="flex items-center gap-2 min-w-0">
-                            <span className="w-3.5 h-3.5 rounded border border-[#111827]/30 dark:border-white/30 inline-block shrink-0" />
-                            <span className="font-semibold truncate">{item.name}</span>
+                            <span className="w-3.5 h-3.5 rounded border border-[#94A3B8] inline-block shrink-0" />
+                            <span className="font-semibold truncate text-[#0F172A]">{item.name}</span>
                             {item.section && (
-                              <span className="text-[10px] text-[#5B6472] dark:text-[#9CA7B5] px-1.5 py-0.5 rounded bg-[#F4F6F9] dark:bg-[#0D1218]">
+                              <span className="text-[10px] text-[#64748B] px-1.5 py-0.5 rounded bg-[#F1F5F9]">
                                 {item.section}
                               </span>
                             )}
                           </div>
-                          <span className="tabular-nums font-bold text-[#5B6472] dark:text-[#9CA7B5] shrink-0">
+                          <span className="tabular-nums font-bold text-[#475569] shrink-0">
                             {item.quantity} {item.unit}
                             {includeEstimates && item.estimatedTotal ? ` · ${formatINR(item.estimatedTotal)}` : ''}
                           </span>
                         </div>
                       ))}
                       {activeItems.length > 15 && (
-                        <p className="py-2 text-[11px] text-center text-[#5B6472] dark:text-[#9CA7B5] font-semibold">
+                        <p className="py-2 text-[11px] text-center text-[#64748B] font-semibold">
                           + {activeItems.length - 15} more items on full list
                         </p>
                       )}
@@ -1431,49 +1596,145 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
 
                   {activeMode === 'estimate' && activeEstimateReport && (
                     <>
-                      {filteredEstimateItems.slice(0, 15).map((item, idx) => (
-                        <div key={item.id || idx} className="py-2 flex items-center justify-between gap-3 text-xs">
-                          <span className="font-semibold truncate">{item.name}</span>
-                          <span className="tabular-nums font-bold text-[#0A5C48] dark:text-[#5FD1B6] shrink-0">
-                            {formatINR(item.estimatedTotal || 0)}
-                          </span>
+                      {includeReportItems ? (
+                        filteredEstimateItems.slice(0, 25).map((item, idx) => (
+                          <div key={item.id || idx} className="py-2 flex items-center justify-between gap-3 text-xs">
+                            <div className="min-w-0">
+                              <p className="font-semibold truncate text-[#0F172A]">{item.name}</p>
+                              <p className="text-[10px] text-[#64748B] tabular-nums">
+                                {item.quantity} {item.unit}
+                                {item.section ? ` · ${item.section}` : ''}
+                              </p>
+                            </div>
+                            <span className="tabular-nums font-bold text-[#0F172A] shrink-0">
+                              {formatINR(item.estimatedTotal || 0)}
+                            </span>
+                          </div>
+                        ))
+                      ) : (
+                        <div className="py-2 text-xs text-[#475569] space-y-1">
+                          <p>
+                            <strong className="text-[#0F172A]">Items included:</strong> {filteredEstimateItems.length}
+                          </p>
+                          <p>
+                            <strong className="text-[#0F172A]">Sections:</strong>{' '}
+                            {Array.from(new Set(filteredEstimateItems.map((i) => i.section || 'General'))).join(', ') || 'General'}
+                          </p>
+                          <p className="text-[11px] text-[#0A5C48] font-semibold">
+                            Switch to “Itemized lines” above to view every item on this card.
+                          </p>
                         </div>
-                      ))}
+                      )}
+                      {includeReportItems && filteredEstimateItems.length > 25 && (
+                        <p className="py-2 text-[11px] text-center text-[#64748B] font-semibold">
+                          + {filteredEstimateItems.length - 25} more lines in full export
+                        </p>
+                      )}
                     </>
                   )}
 
                   {activeMode === 'completed_trip' && (
-                    <div className="py-2 text-xs text-[#5B6472] dark:text-[#9CA7B5] space-y-1">
+                    <div className="py-2 text-xs text-[#475569] space-y-1.5">
                       <p>
-                        <strong>Stores:</strong> {activeCompletedReport?.shopNames.join(', ') || 'Local Store'}
+                        <strong className="text-[#0F172A]">Stores:</strong> {activeCompletedReport?.shopNames.join(', ') || 'Local Store'}
                       </p>
                       <p>
-                        <strong>Purchased Items:</strong> {activeCompletedReport?.purchasedCount || 0}
+                        <strong className="text-[#0F172A]">Purchased Items:</strong> {activeCompletedReport?.purchasedCount || 0}
+                        {activeCompletedReport?.missedCount ? ` · Skipped: ${activeCompletedReport.missedCount}` : ''}
+                        {' · '}
+                        <strong className="text-[#0F172A]">Bills:</strong> {attachedBills.length}
                       </p>
-                      {activeCompletedReport?.missedCount ? (
-                        <p>
-                          <strong>Skipped / Pending:</strong> {activeCompletedReport.missedCount}
-                        </p>
-                      ) : null}
-                      <p>
-                        <strong>Bills Attached:</strong> {attachedBills.length}
-                      </p>
+                      {includeReportItems && (() => {
+                        const rows = (activeCompletedReport?.purchases && activeCompletedReport.purchases.length > 0)
+                          ? activeCompletedReport.purchases.map((p) => ({
+                              id: p.id,
+                              name: p.substituteName || p.itemName,
+                              qty: p.quantityPurchased || p.plannedQuantity || 0,
+                              unit: p.unit,
+                              total: p.totalPrice || 0,
+                              status: p.status,
+                            }))
+                          : (activeCompletedReport?.liveItems || []).map((li) => ({
+                              id: li.id,
+                              name: li.substituteName || li.name,
+                              qty: li.actualQuantity > 0 ? li.actualQuantity : li.quantity,
+                              unit: li.unit,
+                              total: li.actualTotal || li.estimatedTotal || 0,
+                              status: li.status,
+                            }));
+                        if (rows.length === 0) {
+                          return <p className="text-[11px] italic pt-1">No itemized purchase lines recorded.</p>;
+                        }
+                        return (
+                          <div className="mt-2 pt-2 border-t border-[#E2E8F0] divide-y divide-[#F1F5F9]">
+                            {rows.slice(0, 25).map((r) => (
+                              <div key={r.id} className="py-1.5 flex items-center justify-between gap-2">
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-[#0F172A] truncate">
+                                    {r.name}
+                                  </p>
+                                  <p className="text-[10px] text-[#64748B] tabular-nums">
+                                    {r.qty} {r.unit} · {r.status.replace(/_/g, ' ')}
+                                  </p>
+                                </div>
+                                <span className="tabular-nums font-bold text-[#0F172A] shrink-0">
+                                  {formatINR(r.total)}
+                                </span>
+                              </div>
+                            ))}
+                            {rows.length > 25 && (
+                              <p className="py-1.5 text-[11px] text-center font-semibold text-[#64748B]">
+                                + {rows.length - 25} more lines in full export
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   )}
 
                   {activeMode === 'trips_report' && (
                     <>
-                      {reportSessions.slice(0, 10).map((s) => (
-                        <div key={s.id} className="py-2 flex items-center justify-between gap-3 text-xs">
-                          <div className="min-w-0">
-                            <p className="font-semibold truncate">{s.title}</p>
-                            <p className="text-[10px] text-[#5B6472]">{formatDateShort(s.tripDate)}</p>
+                      {(tripScope === 'single' && selectedIndividualTrip ? [selectedIndividualTrip] : reportSessions.slice(0, 10)).map((s) => {
+                        const tripPurchases = mergedPurchases[s.id] || [];
+                        return (
+                          <div key={s.id} className="py-2 space-y-1">
+                            <div className="flex items-center justify-between gap-3 text-xs">
+                              <div className="min-w-0">
+                                <p className="font-semibold truncate text-[#0F172A]">{s.title}</p>
+                                <p className="text-[10px] text-[#64748B]">{formatDateShort(s.tripDate)}</p>
+                              </div>
+                              <span className="font-extrabold tabular-nums text-[#0F172A]">
+                                {formatINR(s.finalActualTotal)}
+                              </span>
+                            </div>
+                            {includeReportItems && tripPurchases.length > 0 && (
+                              <div className="pl-2.5 ml-1 border-l-2 border-[#CBD5E1] space-y-1 pt-1">
+                                {tripPurchases.slice(0, tripScope === 'single' ? 25 : 6).map((p) => (
+                                  <div key={p.id} className="flex items-center justify-between gap-2 text-[11px]">
+                                    <span className="text-[#475569] truncate">
+                                      {p.substituteName || p.itemName} · {p.quantityPurchased || p.plannedQuantity} {p.unit}
+                                    </span>
+                                    <span className="tabular-nums font-semibold text-[#0F172A] shrink-0">
+                                      {formatINR(p.totalPrice || 0)}
+                                    </span>
+                                  </div>
+                                ))}
+                                {tripPurchases.length > (tripScope === 'single' ? 25 : 6) && (
+                                  <p className="text-[10px] text-[#64748B] font-semibold">
+                                    + {tripPurchases.length - (tripScope === 'single' ? 25 : 6)} more items
+                                  </p>
+                                )}
+                              </div>
+                            )}
+                            {includeReportItems && tripPurchases.length === 0 && !loadingSingleItems && (
+                              <p className="pl-2.5 text-[10px] text-[#64748B] italic">
+                                Summary only — itemized lines unavailable for this trip.
+                              </p>
+                            )}
                           </div>
-                          <span className="font-extrabold tabular-nums text-[#0A5C48] dark:text-[#5FD1B6]">
-                            {formatINR(s.finalActualTotal)}
-                          </span>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </>
                   )}
 
@@ -1482,10 +1743,10 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
                       {activeBillsReport.bills.slice(0, 10).map((b) => (
                         <div key={b.id} className="py-2 flex items-center justify-between gap-3 text-xs">
                           <div className="min-w-0">
-                            <p className="font-semibold truncate">{b.shopName || 'Store Bill'}</p>
-                            <p className="text-[10px] text-[#5B6472]">{b.purchaseDate}</p>
+                            <p className="font-semibold truncate text-[#0F172A]">{b.shopName || 'Store Bill'}</p>
+                            <p className="text-[10px] text-[#64748B]">{b.purchaseDate}</p>
                           </div>
-                          <span className="font-extrabold tabular-nums text-[#0A5C48] dark:text-[#5FD1B6]">
+                          <span className="font-extrabold tabular-nums text-[#0F172A]">
                             {formatINR(b.totalAmount || 0)}
                           </span>
                         </div>
@@ -1493,52 +1754,73 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
                     </>
                   )}
                 </div>
+
+                {/* Quiet Receipt Footer matching exported PNG */}
+                <div className="px-4 sm:px-5 py-2 border-t border-[#E2E8F0] bg-[#FAFBFD] text-[11px] text-[#64748B]">
+                  ShopMint · Smart Grocery Ledger
+                </div>
               </div>
             ) : (
               /* WhatsApp Monospace Text Preview */
-              <pre className="min-h-[140px] max-h-[220px] overflow-y-auto rounded-2xl bg-[#F4F6F9] dark:bg-[#0D1218] p-3 text-xs font-mono leading-relaxed whitespace-pre-wrap text-[#111827] dark:text-[#E5EBF3] tabular-nums border border-[#111827]/7 dark:border-white/8">
+              <pre className="min-h-[120px] max-h-[190px] sm:max-h-[240px] overflow-y-auto rounded-2xl bg-white dark:bg-[#151C25] p-3.5 text-xs font-mono leading-relaxed whitespace-pre-wrap text-[#111827] dark:text-[#E5EBF3] tabular-nums border border-[#E2E8F0] dark:border-white/10">
                 {formattedText}
               </pre>
             )}
           </div>
+          )}
 
-          {/* TAB 1: Send & Share Controls */}
-          {activeTab === 'share' && (
-            <div className="space-y-3.5">
-              {/* WhatsApp Recipient Selection */}
-              {onAddContact && (
-                <div className="rounded-2xl p-3 bg-[#F4F6F9] dark:bg-[#0D1218] space-y-2 border border-[#111827]/6 dark:border-white/6">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-xs font-bold text-[#111827] dark:text-[#F3F6FA] flex items-center gap-1.5">
-                      <MessageCircle className="w-3.5 h-3.5 text-[#128C7E]" />
-                      Direct WhatsApp Contact
-                      {selectedContact && (
-                        <span className="text-[#5B6472] font-normal tabular-nums">
-                          · {formatWhatsAppPhoneDisplay(selectedContact.phone)}
-                        </span>
-                      )}
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAddingContact((v) => !v);
-                        setContactError(null);
-                      }}
-                      className="text-xs font-semibold text-[#0A5C48] dark:text-[#5FD1B6] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                    >
-                      {addingContact ? <X className="w-3.5 h-3.5" /> : <UserPlus className="w-3.5 h-3.5" />}
-                      {addingContact ? 'Cancel' : 'Add contact'}
-                    </button>
-                  </div>
+          {/* Compact Collapsible WhatsApp Recipient Bar */}
+          {!showReceiptsView && onAddContact && (
+            <div className="rounded-2xl bg-white dark:bg-[#151C25] border border-[#E2E8F0] dark:border-white/10 px-3 py-2 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowContactsRow((v) => !v)}
+                  className="text-xs font-semibold text-[#111827] dark:text-[#F3F6FA] inline-flex items-center gap-1.5 cursor-pointer min-h-[30px]"
+                >
+                  <MessageCircle className="w-3.5 h-3.5 text-[#128C7E]" />
+                  <span>
+                    {selectedContact
+                      ? `WhatsApp: ${selectedContact.name}`
+                      : contacts.length > 0
+                      ? 'WhatsApp recipient'
+                      : 'Add WhatsApp contact'}
+                  </span>
+                  {selectedContact && (
+                    <span className="text-[11px] text-[#64748B] tabular-nums font-normal">
+                      {formatWhatsAppPhoneDisplay(selectedContact.phone)}
+                    </span>
+                  )}
+                  {showContactsRow ? (
+                    <ChevronUp className="w-3.5 h-3.5 text-[#64748B]" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5 text-[#64748B]" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowContactsRow(true);
+                    setAddingContact((v) => !v);
+                    setContactError(null);
+                  }}
+                  className="text-[11px] font-bold text-[#0A5C48] dark:text-[#5FD1B6] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap min-h-[30px]"
+                >
+                  {addingContact ? <X className="w-3 h-3" /> : <UserPlus className="w-3 h-3" />}
+                  {addingContact ? 'Cancel' : 'Add'}
+                </button>
+              </div>
 
+              {showContactsRow && (
+                <>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => setSelectedContactId('')}
-                      className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                      className={`min-h-[32px] px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                         !selectedContactId
-                          ? 'bg-[#128C7E] text-white shadow-xs'
-                          : 'bg-white dark:bg-[#1C2531] text-[#5B6472] dark:text-[#9CA7B5]'
+                          ? 'bg-[#128C7E] text-white'
+                          : 'bg-[#F4F6F9] dark:bg-[#0D1218] text-[#5B6472] dark:text-[#9CA7B5]'
                       }`}
                     >
                       Choose in WhatsApp
@@ -1548,16 +1830,16 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
                       return (
                         <div
                           key={c.id}
-                          className={`inline-flex items-center rounded-lg overflow-hidden transition-colors ${
+                          className={`inline-flex items-center rounded-lg overflow-hidden ${
                             active
-                              ? 'bg-[#128C7E] text-white shadow-xs'
-                              : 'bg-white dark:bg-[#1C2531] text-[#111827] dark:text-[#E5EBF3]'
+                              ? 'bg-[#128C7E] text-white'
+                              : 'bg-[#F4F6F9] dark:bg-[#0D1218] text-[#111827] dark:text-[#E5EBF3]'
                           }`}
                         >
                           <button
                             type="button"
                             onClick={() => setSelectedContactId(c.id)}
-                            className="min-h-[34px] pl-3 pr-1.5 text-xs font-semibold whitespace-nowrap cursor-pointer"
+                            className="min-h-[32px] pl-2.5 pr-1.5 text-xs font-semibold whitespace-nowrap cursor-pointer"
                             title={formatWhatsAppPhoneDisplay(c.phone)}
                           >
                             {c.name}
@@ -1570,11 +1852,11 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
                                 onDeleteContact(c.id);
                               }}
                               aria-label={`Remove ${c.name}`}
-                              className={`min-h-[34px] px-2 flex items-center justify-center cursor-pointer ${
+                              className={`min-h-[32px] px-1.5 flex items-center justify-center cursor-pointer ${
                                 active ? 'text-white/80 hover:text-white' : 'text-[#5B6472] hover:text-red-600'
                               }`}
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              <Trash2 className="w-3 h-3" />
                             </button>
                           )}
                         </div>
@@ -1585,7 +1867,7 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
                   {addingContact && (
                     <form
                       onSubmit={handleSaveContact}
-                      className="rounded-xl bg-white dark:bg-[#151C25] p-3 space-y-2 border border-[#111827]/8 dark:border-white/10"
+                      className="rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] p-2.5 space-y-2 border border-[#111827]/6 dark:border-white/8"
                     >
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         <input
@@ -1593,7 +1875,7 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
                           value={contactName}
                           onChange={(e) => setContactName(e.target.value)}
                           placeholder="Name (e.g. Spouse, Kirana)"
-                          className="min-h-[40px] px-3 rounded-lg bg-[#F4F6F9] dark:bg-[#0D1218] text-xs font-medium focus:outline-none focus:ring-2 focus:ring-[#128C7E]/40"
+                          className="min-h-[38px] px-3 rounded-lg bg-white dark:bg-[#151C25] text-xs font-medium focus:outline-none focus:ring-2 focus:ring-[#128C7E]/40"
                         />
                         <input
                           type="tel"
@@ -1601,7 +1883,7 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
                           value={contactPhone}
                           onChange={(e) => setContactPhone(e.target.value)}
                           placeholder="10-digit mobile (+91)"
-                          className="min-h-[40px] px-3 rounded-lg bg-[#F4F6F9] dark:bg-[#0D1218] text-xs font-medium tabular-nums focus:outline-none focus:ring-2 focus:ring-[#128C7E]/40"
+                          className="min-h-[38px] px-3 rounded-lg bg-white dark:bg-[#151C25] text-xs font-medium tabular-nums focus:outline-none focus:ring-2 focus:ring-[#128C7E]/40"
                         />
                       </div>
                       {contactError && (
@@ -1609,201 +1891,15 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
                       )}
                       <button
                         type="submit"
-                        className="w-full min-h-[38px] px-4 rounded-lg bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        className="w-full min-h-[36px] px-4 rounded-lg bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                       >
                         <Plus className="w-4 h-4" />
                         Save contact
                       </button>
                     </form>
                   )}
-                </div>
+                </>
               )}
-
-              {/* Share Actions Grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {/* 1. Send via WhatsApp button */}
-                <a
-                  href={formattedText ? whatsappUrl : undefined}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-disabled={!formattedText}
-                  onClick={(e) => {
-                    if (!formattedText) e.preventDefault();
-                  }}
-                  className={`min-h-[46px] px-4 rounded-xl bg-[#128C7E] hover:bg-[#0E7468] text-white text-xs font-bold flex items-center justify-center gap-2 shadow-xs transition-colors whitespace-nowrap cursor-pointer ${
-                    formattedText ? '' : 'opacity-40 pointer-events-none'
-                  }`}
-                >
-                  <MessageCircle className="w-4 h-4 shrink-0" />
-                  {selectedContact ? `WhatsApp to ${selectedContact.name}` : 'Send formatted WhatsApp'}
-                </a>
-
-                {/* 2. Share Retina PNG Card (Native share dialog on mobile with WhatsApp / Save Image) */}
-                <button
-                  type="button"
-                  disabled={exportingAction !== null}
-                  onClick={() => void handleSharePNG()}
-                  className="min-h-[46px] px-4 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-bold flex items-center justify-center gap-2 shadow-xs transition-colors whitespace-nowrap cursor-pointer disabled:opacity-45"
-                >
-                  {exportingAction === 'share_png' ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <Image className="w-4 h-4" />
-                  )}
-                  {exportingAction === 'share_png' ? 'Generating Card…' : 'Share PNG Image Card'}
-                </button>
-              </div>
-
-              {/* Secondary Share Utilities: Copy Text & Native Share */}
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  disabled={!formattedText}
-                  onClick={() => void handleCopy()}
-                  className="min-h-[42px] px-4 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap transition-colors"
-                >
-                  {copied ? <Check className="w-4 h-4 text-[#0A5C48] dark:text-[#5FD1B6]" /> : <Copy className="w-4 h-4" />}
-                  {copied ? 'Copied!' : 'Copy formatted text'}
-                </button>
-                <button
-                  type="button"
-                  disabled={!formattedText || !canNativeShare}
-                  onClick={() => void handleNativeShare()}
-                  className="min-h-[42px] px-4 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap transition-colors"
-                >
-                  <Share2 className="w-4 h-4" />
-                  Share text…
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* TAB 2: Download & Export Controls */}
-          {activeTab === 'download' && !hideFileExports && (
-            <div className="space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {/* 1. Download PDF */}
-                <button
-                  type="button"
-                  disabled={exportingAction !== null}
-                  onClick={() => void handleDownloadPDF()}
-                  className="min-h-[46px] px-4 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-bold flex items-center justify-center gap-2 shadow-xs cursor-pointer disabled:opacity-45 whitespace-nowrap transition-colors"
-                >
-                  {exportingAction === 'download_pdf' ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <Download className="w-4 h-4" />
-                  )}
-                  {exportingAction === 'download_pdf'
-                    ? 'Preparing PDF…'
-                    : activeMode === 'list'
-                    ? 'Download Checklist PDF'
-                    : 'Download Executive PDF'}
-                </button>
-
-                {/* 2. Download Excel (.xlsx) */}
-                <button
-                  type="button"
-                  disabled={exportingAction !== null}
-                  onClick={() => void handleDownloadXLSX()}
-                  className="min-h-[46px] px-4 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-bold flex items-center justify-center gap-2 shadow-xs cursor-pointer disabled:opacity-45 whitespace-nowrap transition-colors"
-                >
-                  {exportingAction === 'download_xlsx' ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <FileSpreadsheet className="w-4 h-4" />
-                  )}
-                  {exportingAction === 'download_xlsx' ? 'Preparing Excel…' : 'Download Excel (.xlsx)'}
-                </button>
-
-                {/* 3. Download CSV (UTF-8 BOM) */}
-                <button
-                  type="button"
-                  disabled={exportingAction !== null}
-                  onClick={() => void handleDownloadCSV()}
-                  className="min-h-[44px] px-4 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-[#111827] dark:text-[#F3F6FA] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-45 whitespace-nowrap transition-colors"
-                >
-                  {exportingAction === 'download_csv' ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <FileText className="w-4 h-4" />
-                  )}
-                  {exportingAction === 'download_csv' ? 'Preparing CSV…' : 'Download CSV (Excel ₹)'}
-                </button>
-
-                {/* 4. Download High-Res PNG Card */}
-                <button
-                  type="button"
-                  disabled={exportingAction !== null}
-                  onClick={() => void handleDownloadPNG()}
-                  className="min-h-[44px] px-4 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-[#111827] dark:text-[#F3F6FA] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-45 whitespace-nowrap transition-colors"
-                >
-                  {exportingAction === 'download_png' ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <Image className="w-4 h-4" />
-                  )}
-                  {exportingAction === 'download_png' ? 'Generating Card…' : 'Download PNG Card'}
-                </button>
-              </div>
-
-              {/* Print View Trigger */}
-              <button
-                type="button"
-                onClick={() => triggerPrintView()}
-                className="w-full min-h-[42px] px-4 rounded-xl border border-[#111827]/12 dark:border-white/12 hover:bg-[#F4F6F9] dark:hover:bg-[#1B2430] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
-              >
-                <Printer className="w-4 h-4 text-[#0A5C48] dark:text-[#5FD1B6]" />
-                Print / Save as PDF via Browser
-              </button>
-            </div>
-          )}
-
-          {/* TAB 3: Scanned Bills Gallery */}
-          {activeTab === 'receipts' && (
-            <div className="space-y-3">
-              <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5]">
-                {attachedBills.length} scanned receipts attached to this record:
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-72 overflow-y-auto">
-                {attachedBills.map((b) => (
-                  <div
-                    key={b.id}
-                    className="p-3 rounded-2xl border border-[#111827]/8 dark:border-white/10 bg-[#F4F6F9] dark:bg-[#0D1218] space-y-2 flex flex-col justify-between"
-                  >
-                    <div>
-                      <div className="flex items-center justify-between gap-1.5">
-                        <span className="font-bold text-xs truncate">{b.shopName || 'Store Bill'}</span>
-                        <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300">
-                          {b.status}
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-[#5B6472] mt-0.5">
-                        {b.purchaseDate} · {formatINR(b.totalAmount || 0)}
-                      </p>
-                      {b.receiptNumber && (
-                        <p className="text-[10px] text-[#5B6472]">Receipt #{b.receiptNumber}</p>
-                      )}
-                    </div>
-
-                    <div className="flex items-center gap-2 pt-1">
-                      {b.driveWebViewLink ? (
-                        <a
-                          href={b.driveWebViewLink}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="min-h-[32px] px-2.5 rounded-lg bg-white dark:bg-[#1C2531] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <ExternalLink className="w-3 h-3" />
-                          Open Receipt
-                        </a>
-                      ) : (
-                        <span className="text-[11px] text-[#5B6472]">Receipt recorded</span>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
             </div>
           )}
 
@@ -1817,22 +1913,162 @@ export const ShareListSheet: React.FC<ShareListSheetProps> = ({
           )}
         </div>
 
-        {/* Modal Sticky Bottom Bar */}
-        <div className="shrink-0 px-5 py-3 border-t border-[#111827]/7 dark:border-white/8 bg-white dark:bg-[#151C25] flex items-center justify-between gap-3">
-          <span className="text-xs text-[#5B6472] dark:text-[#9CA7B5] truncate">
-            {activeTab === 'share'
-              ? 'WhatsApp · Retina PNG Card · Copy Text'
-              : activeTab === 'download'
-              ? 'PDF · Excel (.xlsx) · CSV · Print'
-              : 'Attached Receipts & Drive links'}
-          </span>
+        {/* Single Unified Bottom Action Bar — ZERO duplicate buttons */}
+        <div className="relative shrink-0 px-4 sm:px-5 py-3 pb-safe border-t border-[#E2E8F0] dark:border-white/8 bg-white dark:bg-[#151C25] flex items-center gap-2">
+          {/* Primary Share Button */}
           <button
             type="button"
-            onClick={onClose}
-            className="min-h-[38px] px-4 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] text-xs font-bold cursor-pointer transition-colors"
+            disabled={exportingAction !== null || (!hasExportableContent && !formattedText)}
+            onClick={() => {
+              if (previewMode === 'text' && canNativeShare && formattedText) {
+                void handleNativeShare();
+              } else {
+                void handleSharePNG();
+              }
+            }}
+            className="flex-1 min-h-[42px] px-4 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-45 whitespace-nowrap transition-colors"
           >
-            Done
+            {exportingAction === 'share_png' ? (
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+            ) : (
+              <Share2 className="w-4 h-4 shrink-0" />
+            )}
+            <span>{exportingAction === 'share_png' ? 'Preparing…' : 'Share'}</span>
           </button>
+
+          {/* Compact Export Format Dropdown */}
+          {!hideFileExports && (
+            <div className="relative shrink-0">
+              <button
+                type="button"
+                disabled={exportingAction !== null || !hasExportableContent}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setExportMenuOpen((v) => !v);
+                }}
+                aria-expanded={exportMenuOpen}
+                aria-haspopup="menu"
+                aria-label="Export formats"
+                className="min-h-[42px] px-3 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1C2531] text-[#111827] dark:text-[#F3F6FA] border border-[#E2E8F0] dark:border-white/10 text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 whitespace-nowrap transition-colors"
+              >
+                <Download className="w-4 h-4 text-[#0A5C48] dark:text-[#5FD1B6] shrink-0" />
+                <span>Export</span>
+                <ChevronUp
+                  className={`w-3.5 h-3.5 transition-transform ${exportMenuOpen ? '' : 'rotate-180'}`}
+                />
+              </button>
+
+              {exportMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Export options"
+                  onClick={(e) => e.stopPropagation()}
+                  className="absolute right-0 bottom-full mb-2 w-48 rounded-2xl bg-white dark:bg-[#1B2430] border border-[#E2E8F0] dark:border-white/12 shadow-xl py-1.5 z-20 sm-fade-up"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={exportingAction !== null}
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      void handleDownloadPNG();
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left text-xs font-semibold text-[#111827] dark:text-[#F3F6FA] hover:bg-[#F4F6F9] dark:hover:bg-white/6 flex items-center gap-2.5 cursor-pointer disabled:opacity-45"
+                  >
+                    <Image className="w-4 h-4 text-[#0A5C48] dark:text-[#5FD1B6] shrink-0" />
+                    <span>PNG Receipt Card</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={exportingAction !== null}
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      void handleDownloadPDF();
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left text-xs font-semibold text-[#111827] dark:text-[#F3F6FA] hover:bg-[#F4F6F9] dark:hover:bg-white/6 flex items-center gap-2.5 cursor-pointer disabled:opacity-45"
+                  >
+                    <FileText className="w-4 h-4 text-[#0A5C48] dark:text-[#5FD1B6] shrink-0" />
+                    <span>PDF Report</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={exportingAction !== null}
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      void handleDownloadXLSX();
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left text-xs font-semibold text-[#111827] dark:text-[#F3F6FA] hover:bg-[#F4F6F9] dark:hover:bg-white/6 flex items-center gap-2.5 cursor-pointer disabled:opacity-45"
+                  >
+                    <FileSpreadsheet className="w-4 h-4 text-[#0A5C48] dark:text-[#5FD1B6] shrink-0" />
+                    <span>Excel (.xlsx)</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={exportingAction !== null}
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      void handleDownloadCSV();
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left text-xs font-semibold text-[#111827] dark:text-[#F3F6FA] hover:bg-[#F4F6F9] dark:hover:bg-white/6 flex items-center gap-2.5 cursor-pointer disabled:opacity-45"
+                  >
+                    <Download className="w-4 h-4 text-[#0A5C48] dark:text-[#5FD1B6] shrink-0" />
+                    <span>CSV File</span>
+                  </button>
+                  <div className="my-1 border-t border-[#E2E8F0] dark:border-white/8" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      triggerPrintView();
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left text-xs font-semibold text-[#111827] dark:text-[#F3F6FA] hover:bg-[#F4F6F9] dark:hover:bg-white/6 flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <Printer className="w-4 h-4 text-[#5B6472] dark:text-[#9CA7B5] shrink-0" />
+                    <span>Print</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Copy Text */}
+          <button
+            type="button"
+            disabled={!formattedText}
+            onClick={() => void handleCopy()}
+            aria-label={copied ? 'Copied text' : 'Copy formatted text'}
+            title={copied ? 'Copied!' : 'Copy text'}
+            className="min-h-[42px] min-w-[42px] px-2.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2] dark:hover:bg-[#1C2531] text-[#111827] dark:text-[#F3F6FA] border border-[#E2E8F0] dark:border-white/10 inline-flex items-center justify-center cursor-pointer disabled:opacity-40 transition-colors shrink-0"
+          >
+            {copied ? (
+              <Check className="w-4 h-4 text-[#0A5C48] dark:text-[#5FD1B6]" />
+            ) : (
+              <Copy className="w-4 h-4" />
+            )}
+          </button>
+
+          {/* Direct WhatsApp */}
+          <a
+            href={formattedText ? whatsappUrl : undefined}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-disabled={!formattedText}
+            aria-label={selectedContact ? `Send via WhatsApp to ${selectedContact.name}` : 'Send via WhatsApp'}
+            title={selectedContact ? `WhatsApp ${selectedContact.name}` : 'Send via WhatsApp'}
+            onClick={(e) => {
+              if (!formattedText) e.preventDefault();
+            }}
+            className={`min-h-[42px] min-w-[42px] px-3 rounded-xl bg-[#128C7E] hover:bg-[#0E7468] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              formattedText ? '' : 'opacity-40 pointer-events-none'
+            }`}
+          >
+            <MessageCircle className="w-4 h-4 shrink-0" />
+            <span className="hidden sm:inline">WhatsApp</span>
+          </a>
         </div>
       </div>
     </div>

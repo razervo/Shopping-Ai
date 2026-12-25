@@ -10,6 +10,10 @@ import {
   Trash2,
   Plus,
   Camera,
+  ChevronDown,
+  ChevronUp,
+  Upload,
+  FileText,
 } from 'lucide-react';
 import {
   GROCERY_CATEGORIES,
@@ -19,10 +23,9 @@ import {
   type ShoppingList,
 } from '../types';
 import { parseItemsSmartWithMeta, scanHandwrittenListWithAI, type SupportedScanMime } from '../lib/api';
-import { compressReceiptImage } from '../lib/storage';
+import { compressReceiptImage, clearLocalDraft, loadLocalDraft, saveLocalDraft } from '../lib/storage';
 import { makeItemKey } from '../lib/units';
 import { parseBulkItemsSmartLocal } from '../lib/localParser';
-import { clearLocalDraft, loadLocalDraft, saveLocalDraft } from '../lib/storage';
 
 const VOICE_LANG_OPTIONS = [
   { code: 'en-IN', label: 'English (India)' },
@@ -34,6 +37,8 @@ const VOICE_LANG_OPTIONS = [
   { code: 'kn-IN', label: 'Kannada' },
   { code: 'gu-IN', label: 'Gujarati' },
 ];
+
+type EntryMode = 'bulk' | 'voice' | 'scan';
 
 interface SpeechRecognitionEventLike {
   resultIndex?: number;
@@ -69,8 +74,37 @@ interface AiEntrySheetProps {
       notes?: string;
     }>,
   ) => Promise<void>;
-  initialMode?: 'bulk' | 'voice' | 'scan';
+  initialMode?: EntryMode;
 }
+
+const MODE_META: Record<
+  EntryMode,
+  {
+    title: string;
+    subtitle: string;
+    headerBg: string;
+    label: string;
+  }
+> = {
+  bulk: {
+    title: 'Paste multiple items',
+    subtitle: 'Enter or paste a comma- or line-separated list to split instantly',
+    headerBg: 'bg-[#0A5C48]',
+    label: 'Multiple',
+  },
+  voice: {
+    title: 'Voice grocery entry',
+    subtitle: 'Speak naturally in English or Hinglish and review the transcript',
+    headerBg: 'bg-[#C24A0E]',
+    label: 'Voice',
+  },
+  scan: {
+    title: 'Scan handwritten list',
+    subtitle: 'Upload a clear photo or PDF of your grocery list to extract items',
+    headerBg: 'bg-[#151C25]',
+    label: 'Scan list',
+  },
+};
 
 export const AiEntrySheet: React.FC<AiEntrySheetProps> = ({
   open,
@@ -82,37 +116,58 @@ export const AiEntrySheet: React.FC<AiEntrySheetProps> = ({
   onSaveItems,
   initialMode = 'bulk',
 }) => {
+  // Distinct active mode state initialized from whichever button was tapped
+  const [activeMode, setActiveMode] = useState<EntryMode>(initialMode);
   const [targetListId, setTargetListId] = useState(defaultListId);
-  const [rawText, setRawText] = useState('');
+
+  // Separate mode-scoped inputs so switching or opening each button shows its own clean state
+  const [bulkText, setBulkText] = useState('');
+  const [voiceText, setVoiceText] = useState('');
   const [interimText, setInterimText] = useState('');
   const [voiceLang, setVoiceLang] = useState('en-IN');
+  const [scanFileName, setScanFileName] = useState('');
+  const [scanPreviewUrl, setScanPreviewUrl] = useState<string | null>(null);
+  const [scanFileObj, setScanFileObj] = useState<File | null>(null);
+
+  // Optional / advanced fields collapsed by default
+  const [showBulkSamples, setShowBulkSamples] = useState(false);
+  const [expandedRowDetails, setExpandedRowDetails] = useState<Record<string, boolean>>({});
+  const [customUnitRows, setCustomUnitRows] = useState<Record<string, boolean>>({});
+
+  // Review & lifecycle state
   const [drafts, setDrafts] = useState<ParsedDraftItem[]>([]);
   const [step, setStep] = useState<'input' | 'review'>('input');
   const [parsing, setParsing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [listening, setListening] = useState(false);
-  const [voiceNote, setVoiceNote] = useState<string | null>(null);
   const [parseSourceLabel, setParseSourceLabel] = useState<string>('');
   const [scanningFile, setScanningFile] = useState(false);
+
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const scanInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Clean up object URL for scan preview
+  useEffect(() => {
+    return () => {
+      if (scanPreviewUrl) URL.revokeObjectURL(scanPreviewUrl);
+    };
+  }, [scanPreviewUrl]);
+
   useEffect(() => {
     if (open) {
+      setActiveMode(initialMode);
       setTargetListId(defaultListId || lists[0]?.id || '');
-      const savedDraft = loadLocalDraft<string>('ai_entry_text');
-      if (savedDraft && !rawText) {
-        setRawText(savedDraft);
-      }
-      if (initialMode === 'voice') {
-        setVoiceNote('Tap Start speaking and say items naturally, e.g. “Rice five kilo, dal two kilo, milk two litre”.');
-      } else if (initialMode === 'scan') {
-        setVoiceNote('Upload a clear photo or PDF of your handwritten/printed grocery list. Missing quantities will be flagged for review.');
-      } else {
-        setVoiceNote(null);
-      }
+      setStep('input');
       setError(null);
+      setShowBulkSamples(false);
+      setExpandedRowDetails({});
+      if (initialMode === 'bulk') {
+        const savedDraft = loadLocalDraft<string>('ai_entry_bulk_text');
+        if (savedDraft && !bulkText) {
+          setBulkText(savedDraft);
+        }
+      }
     } else {
       stopListening();
     }
@@ -120,12 +175,12 @@ export const AiEntrySheet: React.FC<AiEntrySheetProps> = ({
   }, [open, defaultListId, initialMode]);
 
   useEffect(() => {
-    if (rawText) {
-      saveLocalDraft('ai_entry_text', rawText);
+    if (bulkText) {
+      saveLocalDraft('ai_entry_bulk_text', bulkText);
     } else {
-      clearLocalDraft('ai_entry_text');
+      clearLocalDraft('ai_entry_bulk_text');
     }
-  }, [rawText]);
+  }, [bulkText]);
 
   const stopListening = () => {
     if (recognitionRef.current) {
@@ -152,7 +207,7 @@ export const AiEntrySheet: React.FC<AiEntrySheetProps> = ({
     };
     const SpeechCtor = w.SpeechRecognition || w.webkitSpeechRecognition;
     if (!SpeechCtor) {
-      setError('Voice recognition is not supported on this browser. You can type or dictate using your keyboard microphone.');
+      setError('Voice recognition is not supported on this browser. You can type or use your keyboard microphone.');
       return;
     }
     try {
@@ -176,16 +231,16 @@ export const AiEntrySheet: React.FC<AiEntrySheetProps> = ({
         }
         setInterimText(interimChunk.trim());
         if (finalChunk) {
-          setRawText((prev) => `${prev ? `${prev.trim().replace(/,+$/, '')}, ` : ''}${finalChunk.trim()}`);
+          setVoiceText((prev) => `${prev ? `${prev.trim().replace(/,+$/, '')}, ` : ''}${finalChunk.trim()}`);
         }
       };
       recognition.onerror = (ev) => {
         setListening(false);
         setInterimText('');
         if (ev.error === 'not-allowed') {
-          setError('Microphone permission denied. Please enable microphone access in your browser settings.');
+          setError('Microphone permission denied. Please enable microphone access in your device settings.');
         } else if (ev.error !== 'aborted') {
-          setError('Could not capture voice clearly. Please try again or type your items.');
+          setError('Could not capture voice clearly. Please try again or edit the transcript below.');
         }
       };
       recognition.onend = () => {
@@ -195,7 +250,6 @@ export const AiEntrySheet: React.FC<AiEntrySheetProps> = ({
       recognitionRef.current = recognition;
       recognition.start();
       setListening(true);
-      setVoiceNote('Listening… speak naturally and tap Stop when finished.');
     } catch {
       setError('Could not start voice input.');
       setListening(false);
@@ -203,12 +257,18 @@ export const AiEntrySheet: React.FC<AiEntrySheetProps> = ({
     }
   };
 
-  const handleParse = async (useAI: boolean) => {
+  const activeText = activeMode === 'voice' ? voiceText : bulkText;
+
+  const handleParseText = async (useAI: boolean, sourceText?: string) => {
     stopListening();
     setError(null);
-    const cleaned = rawText.trim();
+    const cleaned = (sourceText ?? activeText).trim();
     if (!cleaned) {
-      setError('Please enter or speak at least one grocery item first.');
+      setError(
+        activeMode === 'voice'
+          ? 'Please speak or type at least one grocery item first.'
+          : 'Please paste or type at least one grocery item first.',
+      );
       return;
     }
 
@@ -221,22 +281,24 @@ export const AiEntrySheet: React.FC<AiEntrySheetProps> = ({
           return;
         }
         setDrafts(result.items);
+        setExpandedRowDetails({});
         setParseSourceLabel(
           result.usedAI
-            ? 'Parsed with Gemini AI — review before saving'
-            : 'Parsed instantly on-device (0 AI quota used) — review before saving',
+            ? 'Parsed with AI — review quantities and units before saving'
+            : 'Parsed instantly on-device — review before saving',
         );
         setStep('review');
       } catch (err) {
         const fallback = parseBulkItemsSmartLocal(cleaned);
         if (fallback.items.length > 0) {
           setDrafts(fallback.items);
-          setParseSourceLabel('Parsed locally (AI unavailable) — review missing quantities before saving');
+          setExpandedRowDetails({});
+          setParseSourceLabel('Parsed locally — review missing quantities or units before saving');
           setStep('review');
         } else {
           setError(
             err instanceof Error
-              ? `${err.message} You can also use Quick Split below.`
+              ? `${err.message} Try Quick split (offline) below.`
               : 'Parsing failed.',
           );
         }
@@ -250,24 +312,38 @@ export const AiEntrySheet: React.FC<AiEntrySheetProps> = ({
         return;
       }
       setDrafts(localResult.items);
-      setParseSourceLabel('Parsed locally — review missing quantities before saving');
+      setExpandedRowDetails({});
+      setParseSourceLabel('Parsed locally — review missing quantities or units before saving');
       setStep('review');
     }
   };
 
-  const handleScanListFile = async (file: File | null) => {
+  const handleSelectScanFile = (file: File | null) => {
     if (!file) return;
+    setError(null);
+    const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+    if (isPdf && file.size > 7 * 1024 * 1024) {
+      setError('Please choose a PDF file smaller than 7 MB.');
+      return;
+    }
+    if (scanPreviewUrl) URL.revokeObjectURL(scanPreviewUrl);
+    setScanFileObj(file);
+    setScanFileName(file.name);
+    setScanPreviewUrl(isPdf ? null : URL.createObjectURL(file));
+  };
+
+  const handleRunScan = async () => {
+    if (!scanFileObj) {
+      scanInputRef.current?.click();
+      return;
+    }
     stopListening();
     setError(null);
     if (!isOnline) {
       setError('Handwritten list scanning requires an internet connection.');
       return;
     }
-    const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
-    if (isPdf && file.size > 7 * 1024 * 1024) {
-      setError('Please choose a PDF file smaller than 7 MB.');
-      return;
-    }
+    const isPdf = scanFileObj.type === 'application/pdf' || scanFileObj.name.toLowerCase().endsWith('.pdf');
     setScanningFile(true);
     try {
       let base64 = '';
@@ -278,11 +354,11 @@ export const AiEntrySheet: React.FC<AiEntrySheetProps> = ({
           const reader = new FileReader();
           reader.onload = () => resolve(String(reader.result || ''));
           reader.onerror = () => reject(new Error('Could not read PDF file.'));
-          reader.readAsDataURL(file);
+          reader.readAsDataURL(scanFileObj);
         });
         base64 = dataUrl.split(',')[1] || dataUrl;
       } else {
-        const compressed = await compressReceiptImage(file);
+        const compressed = await compressReceiptImage(scanFileObj);
         base64 = compressed.base64;
         mimeType = compressed.mimeType;
       }
@@ -292,17 +368,17 @@ export const AiEntrySheet: React.FC<AiEntrySheetProps> = ({
         return;
       }
       setDrafts(res.items);
+      setExpandedRowDetails({});
       setParseSourceLabel(
         res.warnings.length > 0
           ? `Scanned list (${res.warnings[0]}) — review before saving`
-          : 'Scanned from photo/PDF — verify missing quantities before saving',
+          : 'Scanned from photo/PDF — verify quantities and units before saving',
       );
       setStep('review');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'List scan failed. Please try again.');
     } finally {
       setScanningFile(false);
-      if (scanInputRef.current) scanInputRef.current.value = '';
     }
   };
 
@@ -383,10 +459,19 @@ export const AiEntrySheet: React.FC<AiEntrySheetProps> = ({
           notes: d.note && !d.note.startsWith('Quantity') ? d.note : '',
         })),
       );
-      setRawText('');
+      if (activeMode === 'bulk') {
+        setBulkText('');
+        clearLocalDraft('ai_entry_bulk_text');
+      } else if (activeMode === 'voice') {
+        setVoiceText('');
+      } else {
+        setScanFileObj(null);
+        setScanFileName('');
+        if (scanPreviewUrl) URL.revokeObjectURL(scanPreviewUrl);
+        setScanPreviewUrl(null);
+      }
       setDrafts([]);
       setStep('input');
-      clearLocalDraft('ai_entry_text');
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save items. Please retry.');
@@ -397,53 +482,71 @@ export const AiEntrySheet: React.FC<AiEntrySheetProps> = ({
 
   if (!open) return null;
 
+  const meta = MODE_META[activeMode];
+
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-sm">
+    <div
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs"
+      onClick={() => {
+        stopListening();
+        onClose();
+      }}
+    >
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Smart grocery entry"
-        className="w-full sm:max-w-2xl bg-[#FAF6F0] dark:bg-[#151E1B] rounded-t-3xl sm:rounded-3xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden"
+        aria-label={meta.title}
+        onClick={(e) => e.stopPropagation()}
+        className="w-full sm:max-w-2xl bg-[#F4F6F9] dark:bg-[#0D1218] rounded-t-3xl sm:rounded-3xl max-h-[92dvh] flex flex-col shadow-2xl border border-[#111827]/10 dark:border-white/10 overflow-hidden sm-fade-up"
       >
         {/* Drag Handle (mobile) */}
-        <div className="sm:hidden w-10 h-1.5 bg-[#1A2421]/15 dark:bg-white/20 rounded-full mx-auto mt-3 shrink-0" />
-
-        {/* Header */}
-        <div className="px-5 py-4 flex items-center justify-between border-b border-[#1A2421]/8 dark:border-white/10 shrink-0">
-          <div>
-            <h2 className="text-lg font-bold text-[#1A2421] dark:text-[#F4F1EA]">
-              {step === 'input' ? 'Add items with AI or voice' : 'Review parsed items'}
-            </h2>
-            <p className="text-xs text-[#5C6B66] dark:text-[#A3B3AE] mt-0.5">
-              {step === 'input'
-                ? 'Paste bulk text or speak in English / Hinglish'
-                : parseSourceLabel}
-            </p>
+        <div className={`${meta.headerBg} pt-2 sm:pt-0 shrink-0`}>
+          <div className="sm:hidden w-10 h-1.5 bg-white/30 rounded-full mx-auto mb-1" />
+          {/* Distinct mode-colored Header */}
+          <div className="px-5 py-3.5 flex items-start justify-between gap-3 text-white">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-white/80">
+                {activeMode === 'bulk' && <Sparkles className="w-3.5 h-3.5 text-[#FFD166]" />}
+                {activeMode === 'voice' && <Mic className="w-3.5 h-3.5 text-[#FFD166]" />}
+                {activeMode === 'scan' && <Camera className="w-3.5 h-3.5 text-[#5FD1B6]" />}
+                <span>{step === 'input' ? meta.label : 'Review & Edit'}</span>
+              </div>
+              <h2 className="text-lg font-extrabold tracking-tight mt-0.5 truncate">
+                {step === 'input' ? meta.title : 'Review parsed items'}
+              </h2>
+              <p className="text-xs text-white/80 mt-0.5 line-clamp-1">
+                {step === 'input' ? meta.subtitle : parseSourceLabel}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                stopListening();
+                onClose();
+              }}
+              aria-label="Close"
+              className="min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center text-white/85 hover:text-white hover:bg-white/12 cursor-pointer shrink-0"
+            >
+              <X className="w-5 h-5" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              stopListening();
-              onClose();
-            }}
-            aria-label="Close"
-            className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-[#5C6B66] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
         </div>
 
         {/* Body */}
         <div className="p-5 overflow-y-auto flex-1 space-y-4">
           {/* Target list */}
-          <div>
-            <label className="block text-xs font-semibold text-[#5C6B66] dark:text-[#A3B3AE] mb-1.5">
-              Add to list
+          <div className="super-card rounded-2xl p-3.5">
+            <label
+              htmlFor="ai-entry-list-select"
+              className="block text-[11px] font-bold text-[#5B6472] dark:text-[#9CA7B5] mb-1.5"
+            >
+              Add to shopping list
             </label>
             <select
+              id="ai-entry-list-select"
               value={targetListId}
               onChange={(e) => setTargetListId(e.target.value)}
-              className="w-full min-h-[44px] px-3.5 rounded-xl bg-white dark:bg-[#1E2A26] text-[#1A2421] dark:text-[#F4F1EA] text-sm font-medium border border-[#1A2421]/12 dark:border-white/15 focus:outline-none focus:ring-2 focus:ring-[#0F5C4C]/30"
+              className="w-full min-h-[42px] px-3 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-[#111827] dark:text-[#F3F6FA] text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[#0A5C48]/30"
             >
               {lists.map((l) => (
                 <option key={l.id} value={l.id}>
@@ -455,18 +558,67 @@ export const AiEntrySheet: React.FC<AiEntrySheetProps> = ({
 
           {step === 'input' ? (
             <>
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="text-xs font-semibold text-[#5C6B66] dark:text-[#A3B3AE]">
-                    Grocery items
+              {/* VIEW 1: BULK PASTE MULTIPLE ITEMS */}
+              {activeMode === 'bulk' && (
+                <div className="super-card rounded-2xl p-4 space-y-3">
+                  <label htmlFor="bulk-items-textarea" className="block text-xs font-bold text-[#111827] dark:text-[#F3F6FA]">
+                    Paste or type multiple items
                   </label>
-                  <div className="flex flex-wrap items-center gap-2">
+                  <textarea
+                    id="bulk-items-textarea"
+                    value={bulkText}
+                    onChange={(e) => setBulkText(e.target.value)}
+                    rows={6}
+                    placeholder={'One item per line or separated by commas:\nRice 5 kg, Dal 2 kg, Sugar 1 kg\natta 5kg, chini 2 kilo, aloo 3kg\nAmul milk 2 litre, Tata salt 1 kg'}
+                    className="w-full p-3.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-[#111827] dark:text-[#F3F6FA] text-sm leading-relaxed border border-transparent focus:border-[#0A5C48] focus:outline-none resize-none"
+                  />
+
+                  {/* Collapsed optional sample prompts */}
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => setShowBulkSamples((v) => !v)}
+                      aria-expanded={showBulkSamples}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-[#5B6472] dark:text-[#9CA7B5] hover:text-[#0A5C48] dark:hover:text-[#5FD1B6] cursor-pointer"
+                    >
+                      {showBulkSamples ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                      <span>{showBulkSamples ? 'Hide sample examples' : 'Sample examples (optional)'}</span>
+                    </button>
+                    {showBulkSamples && (
+                      <div className="flex flex-wrap gap-2 mt-2 sm-fade-up">
+                        {[
+                          'atta 5kg, chini 2 kilo, aloo 3kg',
+                          'Milk 2 litre, Bread 2 packets, Eggs 12 pieces',
+                          'Onion 2 kg, Tomato 1 kg, Coriander',
+                        ].map((sample) => (
+                          <button
+                            key={sample}
+                            type="button"
+                            onClick={() => setBulkText((prev) => (prev ? `${prev}\n${sample}` : sample))}
+                            className="px-3 py-2 min-h-[36px] rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-xs text-[#5B6472] dark:text-[#C5CFD9] hover:bg-[#0A5C48]/10 transition-colors cursor-pointer"
+                          >
+                            + {sample}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* VIEW 2: DEDICATED VOICE DICTATION */}
+              {activeMode === 'voice' && (
+                <div className="super-card rounded-2xl p-4 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[#111827] dark:text-[#F3F6FA]">
+                      Spoken language
+                    </span>
                     <select
                       value={voiceLang}
                       onChange={(e) => setVoiceLang(e.target.value)}
                       aria-label="Voice language"
                       disabled={listening}
-                      className="min-h-[36px] px-2.5 rounded-lg bg-white dark:bg-[#1E2A26] text-[#1A2421] dark:text-[#F4F1EA] border border-[#1A2421]/12 dark:border-white/15 text-xs font-medium disabled:opacity-60"
+                      className="min-h-[38px] px-3 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-xs font-semibold text-[#111827] dark:text-[#F3F6FA] disabled:opacity-60"
                     >
                       {VOICE_LANG_OPTIONS.map((opt) => (
                         <option key={opt.code} value={opt.code}>
@@ -474,71 +626,124 @@ export const AiEntrySheet: React.FC<AiEntrySheetProps> = ({
                         </option>
                       ))}
                     </select>
-                    <input
-                      ref={scanInputRef}
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp,application/pdf"
-                      className="hidden"
-                      onChange={(e) => void handleScanListFile(e.target.files?.[0] || null)}
-                    />
-                    <button
-                      type="button"
-                      disabled={scanningFile || parsing || !isOnline}
-                      onClick={() => scanInputRef.current?.click()}
-                      className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg bg-white dark:bg-[#1E2A26] text-[#1A2421] dark:text-[#F4F1EA] border border-[#1A2421]/12 dark:border-white/15 text-xs font-semibold cursor-pointer disabled:opacity-50"
-                    >
-                      {scanningFile ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Camera className="w-3.5 h-3.5 text-[#0F5C4C]" />}
-                      {scanningFile ? 'Scanning…' : 'Scan list photo/PDF'}
-                    </button>
+                  </div>
+
+                  {/* Large tactile microphone control */}
+                  <div className="flex flex-col items-center justify-center py-5 px-4 rounded-2xl bg-[#F4F6F9] dark:bg-[#0D1218] space-y-3 text-center">
                     <button
                       type="button"
                       onClick={toggleVoice}
-                      className={`inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                      className={`w-20 h-20 rounded-full flex items-center justify-center shadow-lg transition-all cursor-pointer active:scale-95 ${
                         listening
-                          ? 'bg-[#D95D1A] text-white'
-                          : 'bg-[#0F5C4C]/10 text-[#0F5C4C] dark:bg-[#5FD1B6]/15 dark:text-[#5FD1B6]'
+                          ? 'bg-[#E05A16] text-white ring-8 ring-[#E05A16]/25'
+                          : 'bg-[#C24A0E] hover:bg-[#A63D0A] text-white'
                       }`}
+                      aria-label={listening ? 'Stop listening' : 'Start speaking'}
                     >
-                      {listening ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
-                      {listening ? 'Stop listening' : 'Start speaking'}
+                      {listening ? <MicOff className="w-8 h-8" /> : <Mic className="w-8 h-8" />}
                     </button>
+                    <div>
+                      <p className="text-sm font-extrabold text-[#111827] dark:text-[#F3F6FA]">
+                        {listening ? 'Listening… tap to stop' : 'Tap microphone to speak'}
+                      </p>
+                      <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] mt-0.5">
+                        Example: “Rice five kilo, dal two kilo, milk two litre”
+                      </p>
+                    </div>
+                    {interimText && (
+                      <p className="text-xs italic font-medium text-[#C24A0E] dark:text-[#FFB48C] bg-white dark:bg-[#151C25] px-3 py-1.5 rounded-xl">
+                        Hearing: “{interimText}…”
+                      </p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label htmlFor="voice-transcript" className="block text-[11px] font-bold text-[#5B6472] dark:text-[#9CA7B5] mb-1">
+                      Transcript (edit if needed)
+                    </label>
+                    <textarea
+                      id="voice-transcript"
+                      value={voiceText}
+                      onChange={(e) => setVoiceText(e.target.value)}
+                      rows={3}
+                      placeholder="Spoken items will appear here automatically…"
+                      className="w-full p-3 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-sm text-[#111827] dark:text-[#F3F6FA] border border-transparent focus:border-[#E05A16] focus:outline-none resize-none"
+                    />
                   </div>
                 </div>
-                <textarea
-                  value={rawText}
-                  onChange={(e) => setRawText(e.target.value)}
-                  rows={5}
-                  placeholder={'Examples:\nRice 5 kg, Dal 2 kg, Sugar 1 kg\natta 5kg, chini 2 kilo, aloo 3kg\nAmul milk 2 litre, Tata salt 1 kg, Eggs 12 pieces'}
-                  className="w-full p-3.5 rounded-2xl bg-white dark:bg-[#1E2A26] text-[#1A2421] dark:text-[#F4F1EA] text-sm leading-relaxed border border-[#1A2421]/12 dark:border-white/15 focus:outline-none focus:ring-2 focus:ring-[#0F5C4C]/30 resize-none"
-                />
-                {interimText && (
-                  <p className="text-xs italic text-[#D95D1A] dark:text-[#FFB48C] mt-1.5">
-                    Hearing: “{interimText}…”
-                  </p>
-                )}
-                {voiceNote && (
-                  <p className="text-xs text-[#0F5C4C] dark:text-[#5FD1B6] mt-2">{voiceNote}</p>
-                )}
-              </div>
+              )}
 
-              <div className="flex flex-wrap gap-2">
-                {[
-                  'atta 5kg, chini 2 kilo, aloo 3kg',
-                  'Milk 2 litre, Bread 2 packets, Eggs 12 pieces',
-                  'Onion 2 kg, Tomato 1 kg, Coriander',
-                ].map((sample) => (
+              {/* VIEW 3: DEDICATED SCAN HANDWRITTEN / PRINTED LIST */}
+              {activeMode === 'scan' && (
+                <div className="super-card rounded-2xl p-4 space-y-4">
+                  <input
+                    ref={scanInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,application/pdf"
+                    capture="environment"
+                    className="hidden"
+                    onChange={(e) => handleSelectScanFile(e.target.files?.[0] || null)}
+                  />
+
                   <button
-                    key={sample}
                     type="button"
-                    onClick={() => setRawText((prev) => (prev ? `${prev}\n${sample}` : sample))}
-                    className="px-3 py-2 min-h-[36px] rounded-xl bg-white dark:bg-[#1E2A26] text-xs text-[#5C6B66] dark:text-[#C4D1CC] border border-[#1A2421]/10 dark:border-white/10 hover:border-[#0F5C4C]/40 transition-colors cursor-pointer"
+                    onClick={() => scanInputRef.current?.click()}
+                    disabled={scanningFile}
+                    className="w-full min-h-[190px] rounded-2xl border-2 border-dashed border-[#0A5C48]/35 dark:border-[#5FD1B6]/35 bg-[#F4F6F9] dark:bg-[#0D1218] hover:bg-[#E7ECF2]/70 dark:hover:bg-[#151C25] p-5 flex flex-col items-center justify-center gap-3 text-center cursor-pointer transition-colors"
                   >
-                    + {sample}
+                    {scanPreviewUrl ? (
+                      <img
+                        src={scanPreviewUrl}
+                        alt="Selected grocery list preview"
+                        className="max-h-40 rounded-xl object-contain shadow-sm"
+                      />
+                    ) : scanFileName ? (
+                      <div className="flex flex-col items-center gap-2 text-[#0A5C48] dark:text-[#5FD1B6]">
+                        <FileText className="w-10 h-10" />
+                        <p className="text-xs font-bold truncate max-w-[260px]">{scanFileName}</p>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="w-14 h-14 rounded-2xl bg-[#0A5C48]/12 dark:bg-[#5FD1B6]/15 text-[#0A5C48] dark:text-[#5FD1B6] flex items-center justify-center">
+                          <Upload className="w-7 h-7" />
+                        </div>
+                        <div>
+                          <p className="text-sm font-extrabold text-[#111827] dark:text-[#F3F6FA]">
+                            Take photo or choose list file
+                          </p>
+                          <p className="text-xs text-[#5B6472] dark:text-[#9CA7B5] mt-0.5">
+                            Supports JPG, PNG, WebP, or PDF (up to 7 MB)
+                          </p>
+                        </div>
+                      </>
+                    )}
                   </button>
-                ))}
-              </div>
+
+                  {scanFileName && (
+                    <div className="flex items-center justify-between gap-2 text-xs text-[#5B6472] dark:text-[#9CA7B5] bg-[#F4F6F9] dark:bg-[#0D1218] px-3.5 py-2.5 rounded-xl">
+                      <span className="truncate font-semibold text-[#111827] dark:text-[#F3F6FA]">
+                        {scanFileName}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => scanInputRef.current?.click()}
+                        className="text-xs font-bold text-[#0A5C48] dark:text-[#5FD1B6] whitespace-nowrap cursor-pointer"
+                      >
+                        Change
+                      </button>
+                    </div>
+                  )}
+
+                  {!isOnline && (
+                    <p className="text-xs text-[#C24A0E] dark:text-[#FFB48C] bg-[#E05A16]/10 rounded-xl px-3 py-2">
+                      You are offline. Reconnect to scan a handwritten or printed list.
+                    </p>
+                  )}
+                </div>
+              )}
             </>
           ) : (
+            /* REVIEW PARSED ITEMS WITH UNIT DROPDOWN & COLLAPSED DETAILS */
             <div className="space-y-3">
               {drafts.map((d) => {
                 const missingQty = d.include && (d.quantity === null || d.quantity <= 0);
@@ -551,16 +756,20 @@ export const AiEntrySheet: React.FC<AiEntrySheetProps> = ({
                   existingItems.some(
                     (it) => it.listId === targetListId && makeItemKey(it.name) === itemKey,
                   );
+                const currentUnit = (d.unit || '').trim();
+                const isKnownUnit = currentUnit === '' || STANDARD_UNITS.includes(currentUnit as (typeof STANDARD_UNITS)[number]);
+                const showCustomUnit = Boolean(customUnitRows[d.tempId]) || !isKnownUnit;
+                const detailsOpen = Boolean(expandedRowDetails[d.tempId]);
 
                 return (
                   <div
                     key={d.tempId}
-                    className={`rounded-2xl p-3.5 bg-white dark:bg-[#1E2A26] border transition-colors ${
+                    className={`super-card rounded-2xl p-3.5 border transition-colors ${
                       hasIssue
-                        ? 'border-[#D95D1A]/60'
+                        ? 'border-[#E05A16]/60'
                         : alreadyInList
                         ? 'border-amber-400/70'
-                        : 'border-[#1A2421]/8 dark:border-white/10'
+                        : 'border-transparent'
                     }`}
                   >
                     <div className="flex items-start gap-2.5">
@@ -569,19 +778,20 @@ export const AiEntrySheet: React.FC<AiEntrySheetProps> = ({
                         checked={d.include}
                         onChange={(e) => updateDraft(d.tempId, { include: e.target.checked })}
                         aria-label={`Include ${d.name || 'item'}`}
-                        className="mt-2.5 w-5 h-5 accent-[#0F5C4C] shrink-0 cursor-pointer"
+                        className="mt-2.5 w-5 h-5 accent-[#0A5C48] shrink-0 cursor-pointer"
                       />
-                      <div className="flex-1 min-w-0 space-y-2.5">
-                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                      <div className="flex-1 min-w-0 space-y-2">
+                        <div className="grid grid-cols-12 gap-2">
                           <input
                             type="text"
                             value={d.name}
                             onChange={(e) => updateDraft(d.tempId, { name: e.target.value })}
                             placeholder="Item name"
-                            className="sm:col-span-5 min-h-[42px] px-3 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-sm font-semibold text-[#1A2421] dark:text-[#F4F1EA] border border-transparent focus:border-[#0F5C4C] focus:outline-none"
+                            className="col-span-12 sm:col-span-5 min-h-[42px] px-3 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-sm font-semibold text-[#111827] dark:text-[#F3F6FA] border border-transparent focus:border-[#0A5C48] focus:outline-none"
                           />
                           <input
                             type="number"
+                            inputMode="decimal"
                             min="0"
                             step="any"
                             value={d.quantity ?? ''}
@@ -590,71 +800,123 @@ export const AiEntrySheet: React.FC<AiEntrySheetProps> = ({
                                 quantity: e.target.value === '' ? null : Number(e.target.value),
                               })
                             }
-                            placeholder="Qty needed"
-                            className={`sm:col-span-3 min-h-[42px] px-3 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-sm tabular-nums text-[#1A2421] dark:text-[#F4F1EA] border focus:outline-none ${
+                            placeholder="Qty"
+                            className={`col-span-5 sm:col-span-3 min-h-[42px] px-3 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-sm tabular-nums text-[#111827] dark:text-[#F3F6FA] border focus:outline-none ${
                               missingQty
-                                ? 'border-[#D95D1A] ring-1 ring-[#D95D1A]/30'
-                                : 'border-transparent focus:border-[#0F5C4C]'
+                                ? 'border-[#E05A16] ring-1 ring-[#E05A16]/30'
+                                : 'border-transparent focus:border-[#0A5C48]'
                             }`}
                           />
-                          <input
-                            list="hisab-units-list"
-                            value={d.unit ?? ''}
-                            onChange={(e) => updateDraft(d.tempId, { unit: e.target.value || null })}
-                            placeholder="Unit"
-                            className={`sm:col-span-4 min-h-[42px] px-3 rounded-xl bg-[#FAF6F0] dark:bg-[#151E1B] text-sm text-[#1A2421] dark:text-[#F4F1EA] border focus:outline-none ${
-                              missingUnit
-                                ? 'border-[#D95D1A] ring-1 ring-[#D95D1A]/30'
-                                : 'border-transparent focus:border-[#0F5C4C]'
-                            }`}
-                          />
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-2">
+                          {/* Unit selection dropdown list */}
                           <select
-                            value={d.category}
-                            onChange={(e) => updateDraft(d.tempId, { category: e.target.value })}
-                            className="min-h-[36px] px-2.5 rounded-lg bg-[#FAF6F0] dark:bg-[#151E1B] text-xs font-medium text-[#5C6B66] dark:text-[#C4D1CC] focus:outline-none"
+                            aria-label={`Unit for ${d.name || 'item'}`}
+                            value={showCustomUnit ? '__custom__' : currentUnit}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (val === '__custom__') {
+                                setCustomUnitRows((prev) => ({ ...prev, [d.tempId]: true }));
+                              } else {
+                                setCustomUnitRows((prev) => ({ ...prev, [d.tempId]: false }));
+                                updateDraft(d.tempId, { unit: val || null });
+                              }
+                            }}
+                            className={`col-span-7 sm:col-span-4 min-h-[42px] px-2.5 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-sm font-medium text-[#111827] dark:text-[#F3F6FA] border focus:outline-none ${
+                              missingUnit
+                                ? 'border-[#E05A16] ring-1 ring-[#E05A16]/30'
+                                : 'border-transparent focus:border-[#0A5C48]'
+                            }`}
                           >
-                            {GROCERY_CATEGORIES.map((c) => (
-                              <option key={c} value={c}>
-                                {c}
+                            <option value="">Select unit</option>
+                            {STANDARD_UNITS.map((u) => (
+                              <option key={u} value={u}>
+                                {u}
                               </option>
                             ))}
+                            <option value="__custom__">Custom unit…</option>
                           </select>
+                        </div>
+
+                        {showCustomUnit && (
                           <input
                             type="text"
-                            value={d.brand ?? ''}
-                            onChange={(e) => updateDraft(d.tempId, { brand: e.target.value })}
-                            placeholder="Brand (optional)"
-                            className="min-h-[36px] w-36 px-2.5 rounded-lg bg-[#FAF6F0] dark:bg-[#151E1B] text-xs text-[#1A2421] dark:text-[#F4F1EA] placeholder:text-[#5C6B66]/70 focus:outline-none"
+                            value={d.unit ?? ''}
+                            onChange={(e) => updateDraft(d.tempId, { unit: e.target.value || null })}
+                            placeholder="Enter custom unit (e.g. bunch, tin, jar)"
+                            className="w-full min-h-[38px] px-3 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-xs font-medium text-[#111827] dark:text-[#F3F6FA] border border-[#0A5C48]/30 focus:outline-none"
                           />
-                          {hasIssue && (
-                            <span className="inline-flex items-center gap-1 text-xs font-medium text-[#B94B12] dark:text-[#FFB48C]">
-                              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                              {missingName
-                                ? 'Item name required'
-                                : `Needs Details (${[missingQty && 'quantity', missingUnit && 'unit'].filter(Boolean).join(' & ')})`}
-                            </span>
-                          )}
-                          {alreadyInList && (
-                            <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-700 dark:text-amber-300">
-                              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                              Already in this list
-                            </span>
-                          )}
-                          {!hasIssue && !alreadyInList && d.rawText && d.rawText.toLowerCase() !== d.name.toLowerCase() && (
-                            <span className="text-xs text-[#5C6B66] dark:text-[#98A8A2] truncate max-w-[200px]">
-                              From “{d.rawText}”
-                            </span>
-                          )}
+                        )}
+
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {hasIssue && (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#C24A0E] dark:text-[#FFB48C]">
+                                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                                {missingName
+                                  ? 'Item name required'
+                                  : `Missing ${[missingQty && 'qty', missingUnit && 'unit'].filter(Boolean).join(' & ')}`}
+                              </span>
+                            )}
+                            {alreadyInList && (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                                Already in list
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Collapsed-by-default accordion for category, brand, and raw parsed details */}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedRowDetails((prev) => ({
+                                ...prev,
+                                [d.tempId]: !prev[d.tempId],
+                              }))
+                            }
+                            aria-expanded={detailsOpen}
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#5B6472] dark:text-[#9CA7B5] hover:text-[#0A5C48] dark:hover:text-[#5FD1B6] cursor-pointer ml-auto"
+                          >
+                            <span>{detailsOpen ? 'Hide details' : 'Details'}</span>
+                            {detailsOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                          </button>
                         </div>
+
+                        {detailsOpen && (
+                          <div className="pt-2 border-t border-[#111827]/7 dark:border-white/8 space-y-2 sm-fade-up">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <select
+                                value={d.category}
+                                onChange={(e) => updateDraft(d.tempId, { category: e.target.value })}
+                                aria-label={`Category for ${d.name || 'item'}`}
+                                className="min-h-[38px] px-2.5 rounded-lg bg-[#F4F6F9] dark:bg-[#0D1218] text-xs font-medium text-[#111827] dark:text-[#F3F6FA] focus:outline-none"
+                              >
+                                {GROCERY_CATEGORIES.map((c) => (
+                                  <option key={c} value={c}>
+                                    {c}
+                                  </option>
+                                ))}
+                              </select>
+                              <input
+                                type="text"
+                                value={d.brand ?? ''}
+                                onChange={(e) => updateDraft(d.tempId, { brand: e.target.value })}
+                                placeholder="Brand (optional)"
+                                className="min-h-[38px] px-2.5 rounded-lg bg-[#F4F6F9] dark:bg-[#0D1218] text-xs text-[#111827] dark:text-[#F3F6FA] placeholder:text-[#5B6472]/70 focus:outline-none"
+                              />
+                            </div>
+                            {d.rawText && (
+                              <p className="text-[11px] text-[#5B6472] dark:text-[#9CA7B5] bg-[#F4F6F9] dark:bg-[#0D1218] rounded-lg px-2.5 py-1.5">
+                                Raw parsed: “{d.rawText}”
+                              </p>
+                            )}
+                          </div>
+                        )}
                       </div>
                       <button
                         type="button"
                         onClick={() => removeDraft(d.tempId)}
                         aria-label="Remove row"
-                        className="min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center text-[#5C6B66] hover:text-[#D95D1A] cursor-pointer shrink-0"
+                        className="min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center text-[#5B6472] hover:text-[#E05A16] cursor-pointer shrink-0"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -663,16 +925,10 @@ export const AiEntrySheet: React.FC<AiEntrySheetProps> = ({
                 );
               })}
 
-              <datalist id="hisab-units-list">
-                {STANDARD_UNITS.map((u) => (
-                  <option key={u} value={u} />
-                ))}
-              </datalist>
-
               <button
                 type="button"
                 onClick={addBlankRow}
-                className="w-full min-h-[44px] rounded-xl border border-dashed border-[#1A2421]/20 dark:border-white/20 text-xs font-semibold text-[#5C6B66] dark:text-[#A3B3AE] hover:border-[#0F5C4C] hover:text-[#0F5C4C] flex items-center justify-center gap-1.5 cursor-pointer"
+                className="w-full min-h-[44px] rounded-xl border border-dashed border-[#111827]/20 dark:border-white/20 text-xs font-bold text-[#5B6472] dark:text-[#9CA7B5] hover:border-[#0A5C48] hover:text-[#0A5C48] flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
                 Add another row
@@ -683,7 +939,7 @@ export const AiEntrySheet: React.FC<AiEntrySheetProps> = ({
           {error && (
             <div
               role="alert"
-              className="flex items-start gap-2.5 rounded-xl bg-[#D95D1A]/10 text-[#9B3E0E] dark:text-[#FFB48C] p-3.5 text-sm"
+              className="flex items-start gap-2.5 rounded-xl bg-[#E05A16]/12 text-[#9B3E0E] dark:text-[#FFB48C] p-3.5 text-sm"
             >
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{error}</span>
@@ -691,75 +947,105 @@ export const AiEntrySheet: React.FC<AiEntrySheetProps> = ({
           )}
         </div>
 
-        {/* Sticky Footer */}
-        <div className="px-5 py-4 bg-white dark:bg-[#192320] border-t border-[#1A2421]/8 dark:border-white/10 pb-safe shrink-0">
+        {/* Sticky Footer — distinct actions per mode */}
+        <div className="px-5 py-3.5 bg-white dark:bg-[#151C25] border-t border-[#111827]/8 dark:border-white/10 pb-safe shrink-0">
           {step === 'input' ? (
-            <div className="flex flex-col sm:flex-row gap-2.5">
+            activeMode === 'scan' ? (
               <button
                 type="button"
-                onClick={() => handleParse(false)}
-                disabled={parsing || !rawText.trim()}
-                className="flex-1 min-h-[48px] px-4 rounded-xl bg-[#FAF6F0] dark:bg-[#24322E] text-[#1A2421] dark:text-[#F4F1EA] text-sm font-semibold hover:bg-[#EFE8DD] dark:hover:bg-[#2D3E39] disabled:opacity-50 cursor-pointer"
+                onClick={() => void handleRunScan()}
+                disabled={scanningFile || !isOnline}
+                className="w-full min-h-[48px] px-4 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-sm font-bold flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
               >
-                Quick split (offline)
-              </button>
-              <button
-                type="button"
-                onClick={() => handleParse(true)}
-                disabled={parsing || !rawText.trim() || !isOnline}
-                className="flex-1 min-h-[48px] px-4 rounded-xl bg-[#0F5C4C] hover:bg-[#0B463A] text-white text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
-              >
-                {parsing ? (
+                {scanningFile ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    Parsing…
+                    Scanning list…
+                  </>
+                ) : scanFileObj ? (
+                  <>
+                    <Sparkles className="w-4 h-4" />
+                    Extract items from file
                   </>
                 ) : (
                   <>
-                    <Sparkles className="w-4 h-4" />
-                    {isOnline ? 'Smart parse (Hinglish + AI)' : 'Offline — use Quick split'}
+                    <Camera className="w-4 h-4" />
+                    Choose photo or PDF
                   </>
                 )}
               </button>
-            </div>
-          ) : (
-              <div className="flex flex-col gap-2">
-                {draftNeedsDetailsCount > 0 && (
-                  <p className="text-xs text-[#9B3E0E] dark:text-[#FFB48C] text-center">
-                    {draftNeedsDetailsCount} item{draftNeedsDetailsCount > 1 ? 's' : ''} missing qty/unit will save as <strong>Needs Details</strong> for Review List.
-                  </p>
-                )}
-                <div className="flex gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setStep('input');
-                      setError(null);
-                    }}
-                    className="min-h-[48px] px-4 rounded-xl bg-[#FAF6F0] dark:bg-[#24322E] text-[#1A2421] dark:text-[#F4F1EA] text-sm font-semibold cursor-pointer"
-                  >
-                    Back
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleSave}
-                    disabled={saving || includedDrafts.length === 0}
-                    className="flex-1 min-h-[48px] px-4 rounded-xl bg-[#0F5C4C] hover:bg-[#0B463A] text-white text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
-                  >
-                    {saving ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                        Saving…
-                      </>
-                    ) : (
-                      <>
-                        <Check className="w-4 h-4" />
-                        Save {includedDrafts.length} item{includedDrafts.length === 1 ? '' : 's'}
-                      </>
-                    )}
-                  </button>
-                </div>
+            ) : (
+              <div className="flex flex-col sm:flex-row gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => void handleParseText(false)}
+                  disabled={parsing || !activeText.trim()}
+                  className="flex-1 min-h-[46px] px-4 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-[#111827] dark:text-[#F3F6FA] text-sm font-semibold hover:bg-[#E7ECF2] dark:hover:bg-[#1B2430] disabled:opacity-50 cursor-pointer"
+                >
+                  Quick split (offline)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleParseText(true)}
+                  disabled={parsing || !activeText.trim() || !isOnline}
+                  className={`flex-1 min-h-[46px] px-4 rounded-xl text-white text-sm font-bold flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer ${
+                    activeMode === 'voice'
+                      ? 'bg-[#C24A0E] hover:bg-[#A63D0A]'
+                      : 'bg-[#0A5C48] hover:bg-[#074335]'
+                  }`}
+                >
+                  {parsing ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      Parsing…
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-4 h-4" />
+                      {activeMode === 'voice' ? 'Parse voice items' : 'Smart parse items'}
+                    </>
+                  )}
+                </button>
               </div>
+            )
+          ) : (
+            <div className="flex flex-col gap-2">
+              {draftNeedsDetailsCount > 0 && (
+                <p className="text-xs text-[#9B3E0E] dark:text-[#FFB48C] text-center">
+                  {draftNeedsDetailsCount} item{draftNeedsDetailsCount > 1 ? 's' : ''} missing qty/unit will save as <strong>Needs Details</strong> for Review List.
+                </p>
+              )}
+              <div className="flex gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStep('input');
+                    setError(null);
+                  }}
+                  className="min-h-[48px] px-4 rounded-xl bg-[#F4F6F9] dark:bg-[#0D1218] text-[#111827] dark:text-[#F3F6FA] text-sm font-semibold cursor-pointer"
+                >
+                  Back
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSave}
+                  disabled={saving || includedDrafts.length === 0}
+                  className="flex-1 min-h-[48px] px-4 rounded-xl bg-[#0A5C48] hover:bg-[#074335] text-white text-sm font-bold flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+                >
+                  {saving ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      Saving…
+                    </>
+                  ) : (
+                    <>
+                      <Check className="w-4 h-4" />
+                      Save {includedDrafts.length} item{includedDrafts.length === 1 ? '' : 's'}
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
           )}
         </div>
       </div>

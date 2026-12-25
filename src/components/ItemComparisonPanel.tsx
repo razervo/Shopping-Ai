@@ -51,6 +51,7 @@ export const ItemComparisonPanel: React.FC<ItemComparisonPanelProps> = ({
 }) => {
   const [filter, setFilter] = useState<FilterKey>('all');
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [showTable, setShowTable] = useState(false);
 
   const filteredRows = useMemo(() => {
     switch (filter) {
@@ -127,8 +128,23 @@ export const ItemComparisonPanel: React.FC<ItemComparisonPanelProps> = ({
         </div>
       </div>
 
-      {/* Filter tabs */}
-      <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Filter items by budget status">
+      {/* Closed-by-default accordion for comparison breakdown table */}
+      <button
+        type="button"
+        onClick={() => setShowTable((v) => !v)}
+        aria-expanded={showTable}
+        className="w-full min-h-[44px] px-4 rounded-2xl bg-[#F4F6F9] dark:bg-[#0D1218] border border-[#111827]/8 dark:border-white/10 flex items-center justify-between gap-2 text-xs font-bold text-[#111827] dark:text-[#F3F6FA] cursor-pointer"
+      >
+        <span>
+          {showTable ? 'Hide item comparison table' : `Show item comparison table (${summary.rows.length} items)`}
+        </span>
+        {showTable ? <ChevronUp className="w-4 h-4 text-[#5B6472]" /> : <ChevronDown className="w-4 h-4 text-[#5B6472]" />}
+      </button>
+
+      {showTable && (
+        <div className="space-y-3 sm-fade-up">
+          {/* Filter tabs */}
+          <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Filter items by budget status">
         {filterOptions.map((opt) => (
           <button
             key={opt.id}
@@ -309,7 +325,9 @@ export const ItemComparisonPanel: React.FC<ItemComparisonPanelProps> = ({
             );
           })
         )}
+        </div>
       </div>
+      )}
     </section>
   );
 };

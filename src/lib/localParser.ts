@@ -1,5 +1,6 @@
 import type { ParsedDraftItem } from '../types';
 import { guessCategory, makeSafeId, normalizeUnitName } from './units';
+import { expandGroceryShorthand } from './groceryShorthand';
 
 export interface SmartLocalParseResult {
   items: ParsedDraftItem[];
@@ -185,7 +186,7 @@ function titleCase(str: string): string {
 }
 
 function normalizeItemNameAndBrand(rawName: string): { name: string; brand: string } {
-  let working = rawName.replace(/^[-–—•*\d.)\s]+/, '').trim();
+  let working = expandGroceryShorthand(rawName.replace(/^[-–—•*\d.)\s]+/, '').trim());
   let brand = '';
 
   for (const candidate of KNOWN_BRANDS) {
@@ -200,7 +201,8 @@ function normalizeItemNameAndBrand(rawName: string): { name: string; brand: stri
     }
   }
 
-  const lower = working.toLowerCase();
+  const expandedWorking = expandGroceryShorthand(working);
+  const lower = expandedWorking.toLowerCase();
   const alias = HINDI_ALIAS[lower];
   if (alias) {
     return { name: alias, brand };
@@ -212,10 +214,10 @@ function normalizeItemNameAndBrand(rawName: string): { name: string; brand: stri
   const joined =
     mappedWords.some((w, idx) => w !== words[idx])
       ? mappedWords.join(' ')
-      : working;
+      : expandedWorking;
 
   return {
-    name: titleCase(joined),
+    name: expandGroceryShorthand(titleCase(joined)),
     brand,
   };
 }

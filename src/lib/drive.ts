@@ -6,10 +6,50 @@ const DRIVE_FOLDER_NAME = 'Shopping Hisab';
 const DRIVE_API = 'https://www.googleapis.com/drive/v3';
 const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3';
 
-// Strictly in-memory OAuth access token cache — never persisted in localStorage, sessionStorage, or DB.
+// Session-scoped OAuth access token cache with 55-minute TTL so reloads & TWA resumes don't repeatedly prompt.
+// Never stored in localStorage; cleared automatically on sign-out, disconnect, or 401/403 responses.
+const DRIVE_SESSION_KEY = 'shopmint_drive_session_v1';
+const DRIVE_TOKEN_TTL_MS = 55 * 60 * 1000;
+
+interface StoredDriveSession {
+  token: string;
+  email: string;
+  setAtMs: number;
+}
+
 let cachedDriveToken: string | null = null;
 let cachedDriveEmail: string | null = null;
 let tokenSetAtMs = 0;
+
+function readStoredDriveSession(): StoredDriveSession | null {
+  if (typeof sessionStorage === 'undefined') return null;
+  try {
+    const raw = sessionStorage.getItem(DRIVE_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredDriveSession>;
+    if (!parsed.token || typeof parsed.setAtMs !== 'number') return null;
+    if (Date.now() - parsed.setAtMs > DRIVE_TOKEN_TTL_MS) {
+      sessionStorage.removeItem(DRIVE_SESSION_KEY);
+      return null;
+    }
+    return {
+      token: parsed.token,
+      email: typeof parsed.email === 'string' ? parsed.email : '',
+      setAtMs: parsed.setAtMs,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function persistDriveSession(token: string, email: string, setAtMs: number): void {
+  if (typeof sessionStorage === 'undefined') return;
+  try {
+    sessionStorage.setItem(DRIVE_SESSION_KEY, JSON.stringify({ token, email, setAtMs }));
+  } catch {
+    // Ignore storage quota/privacy mode errors
+  }
+}
 
 export class DriveAuthError extends Error {
   code: 'DRIVE_DISCONNECTED' | 'DRIVE_AUTH_EXPIRED';
@@ -23,26 +63,65 @@ export function clearDriveToken(): void {
   cachedDriveToken = null;
   cachedDriveEmail = null;
   tokenSetAtMs = 0;
+  if (typeof sessionStorage !== 'undefined') {
+    try {
+      sessionStorage.removeItem(DRIVE_SESSION_KEY);
+    } catch {
+      // Ignore
+    }
+  }
 }
 
 export function getCachedDriveToken(): string | null {
-  if (!cachedDriveToken) return null;
-  // Google OAuth access tokens typically expire after 1 hour; treat >55 min as expired
-  if (Date.now() - tokenSetAtMs > 55 * 60 * 1000) {
-    return null;
+  if (cachedDriveToken && Date.now() - tokenSetAtMs <= DRIVE_TOKEN_TTL_MS) {
+    return cachedDriveToken;
   }
-  return cachedDriveToken;
+  const restored = readStoredDriveSession();
+  if (restored) {
+    cachedDriveToken = restored.token;
+    cachedDriveEmail = restored.email || cachedDriveEmail;
+    tokenSetAtMs = restored.setAtMs;
+    return restored.token;
+  }
+  if (cachedDriveToken) {
+    clearDriveToken();
+  }
+  return null;
 }
 
 export function getCachedDriveEmail(): string | null {
-  return cachedDriveEmail;
+  if (cachedDriveEmail) return cachedDriveEmail;
+  const restored = readStoredDriveSession();
+  if (restored?.email) {
+    cachedDriveEmail = restored.email;
+    return restored.email;
+  }
+  return null;
+}
+
+export function getDriveTokenMeta(): {
+  hasToken: boolean;
+  email: string;
+  expiresInMinutes: number;
+} {
+  const token = getCachedDriveToken();
+  if (!token) {
+    return { hasToken: false, email: cachedDriveEmail || '', expiresInMinutes: 0 };
+  }
+  const remainingMs = Math.max(0, DRIVE_TOKEN_TTL_MS - (Date.now() - tokenSetAtMs));
+  return {
+    hasToken: true,
+    email: cachedDriveEmail || '',
+    expiresInMinutes: Math.round(remainingMs / 60000),
+  };
 }
 
 export function setDriveTokenFromCredential(token: string | null, email?: string | null): void {
   if (token) {
     cachedDriveToken = token;
-    cachedDriveEmail = email || cachedDriveEmail;
+    cachedDriveEmail = email || cachedDriveEmail || '';
     tokenSetAtMs = Date.now();
+    persistDriveSession(cachedDriveToken, cachedDriveEmail, tokenSetAtMs);
   }
 }
 
@@ -50,7 +129,7 @@ export function setDriveTokenFromCredential(token: string | null, email?: string
  * Initiates Google OAuth consent strictly for drive.file on the user's own Google Drive.
  * Reuses the already-initialized Firebase app/auth instance.
  */
-export async function connectGoogleDrive(): Promise<{
+export async function connectGoogleDrive(loginHint?: string): Promise<{
   user: User;
   accessToken: string;
   email: string;
@@ -59,7 +138,14 @@ export async function connectGoogleDrive(): Promise<{
   for (const scope of DRIVE_SCOPES) {
     provider.addScope(scope);
   }
-  provider.setCustomParameters({ prompt: 'consent select_account' });
+  const params: Record<string, string> = {};
+  if (loginHint) {
+    // Do NOT force prompt='consent' on repeat reconnects — Google already has consent recorded
+    params.login_hint = loginHint;
+  } else {
+    params.prompt = 'select_account';
+  }
+  provider.setCustomParameters(params);
 
   const result = await signInWithPopup(auth, provider);
   const credential = GoogleAuthProvider.credentialFromResult(result);
@@ -69,8 +155,9 @@ export async function connectGoogleDrive(): Promise<{
   }
 
   cachedDriveToken = accessToken;
-  cachedDriveEmail = result.user.email || '';
+  cachedDriveEmail = result.user.email || loginHint || '';
   tokenSetAtMs = Date.now();
+  persistDriveSession(cachedDriveToken, cachedDriveEmail, tokenSetAtMs);
 
   return {
     user: result.user,
@@ -80,7 +167,9 @@ export async function connectGoogleDrive(): Promise<{
 }
 
 function handleDriveResponseStatus(res: Response): void {
-  if (res.status === 401 || res.status === 403) {
+  // Only 401 strictly indicates an expired/revoked OAuth access token.
+  // Transient 403 responses (rate limits, quota, single-file ACL) must NOT drop the active session.
+  if (res.status === 401) {
     clearDriveToken();
     throw new DriveAuthError(
       'DRIVE_AUTH_EXPIRED',
@@ -102,7 +191,7 @@ export async function ensureShoppingHisabFolder(
       `${DRIVE_API}/files/${encodeURIComponent(knownFolderId)}?fields=id,name,trashed,mimeType`,
       { headers: { Authorization: `Bearer ${accessToken}` } },
     );
-    if (check.status === 401 || check.status === 403) handleDriveResponseStatus(check);
+    if (check.status === 401) handleDriveResponseStatus(check);
     if (check.ok) {
       const meta = (await check.json()) as { id?: string; trashed?: boolean; mimeType?: string };
       if (meta.id && !meta.trashed && meta.mimeType === 'application/vnd.google-apps.folder') {
@@ -321,7 +410,7 @@ export async function saveWorkspaceSnapshotToDrive(params: {
         body: jsonBody,
       },
     );
-    if (patchRes.status === 401 || patchRes.status === 403) handleDriveResponseStatus(patchRes);
+    if (patchRes.status === 401) handleDriveResponseStatus(patchRes);
     if (patchRes.ok) {
       const updated = (await patchRes.json()) as { id: string };
       return { fileId: updated.id, syncedAtMs: Date.now() };

@@ -248,6 +248,96 @@
   animation: sm-fade-up 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+@keyframes sm-reconnect-glow {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(224, 90, 22, 0.32), 0 8px 24px -10px rgba(224, 90, 22, 0.38);
+    border-color: rgba(224, 90, 22, 0.55);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(242, 169, 59, 0.28), 0 0 24px rgba(224, 90, 22, 0.42);
+    border-color: rgba(242, 169, 59, 0.92);
+  }
+}
+
+@keyframes sm-reconnect-flash {
+  0%, 100% {
+    opacity: 0.22;
+    transform: translate3d(-120%, 0, 0) skewX(-18deg);
+  }
+  45% {
+    opacity: 0.72;
+  }
+  70% {
+    opacity: 0;
+    transform: translate3d(260%, 0, 0) skewX(-18deg);
+  }
+}
+
+@keyframes sm-card-highlight {
+  0%, 100% {
+    box-shadow: 0 0 0 1px rgba(168, 240, 220, 0.35), 0 10px 26px -12px rgba(0, 0, 0, 0.38);
+  }
+  50% {
+    box-shadow: 0 0 0 2px rgba(255, 209, 102, 0.78), 0 0 22px rgba(95, 209, 182, 0.42);
+  }
+}
+
+@keyframes sm-feature-pop {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.sm-reconnect-glow {
+  animation: sm-reconnect-glow 2.2s ease-in-out infinite;
+}
+
+.sm-reconnect-flash {
+  animation: sm-reconnect-flash 3.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  will-change: transform, opacity;
+}
+
+.sm-card-highlight {
+  animation: sm-card-highlight 2.6s ease-in-out infinite;
+}
+
+.sm-feature-pop {
+  animation: sm-feature-pop 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes sm-showcase-in {
+  from {
+    opacity: 0;
+    transform: translate3d(12px, 0, 0) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.sm-showcase-in {
+  animation: sm-showcase-in 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+.sm-stagger-1 {
+  animation: sm-fade-up 340ms cubic-bezier(0.16, 1, 0.3, 1) 40ms both;
+}
+
+.sm-stagger-2 {
+  animation: sm-fade-up 360ms cubic-bezier(0.16, 1, 0.3, 1) 110ms both;
+}
+
+.sm-stagger-3 {
+  animation: sm-fade-up 380ms cubic-bezier(0.16, 1, 0.3, 1) 180ms both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -256,7 +346,8 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
-  .sm-logo-sheen {
+  .sm-logo-sheen,
+  .sm-reconnect-flash {
     display: none;
   }
 }
